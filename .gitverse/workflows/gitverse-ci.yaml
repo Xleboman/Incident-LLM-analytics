@@ -1,60 +1,51 @@
-name: Простой пример использования GitVerse CI/CD
+name: Incident Analytics CI/CD
 
-# Управляет триггерами запуска workflow
 on:
-
-  # Запускает workflow при пушах или пул реквестах, но только для ветки master
   push:
     branches:
       - master
+      - ci-cd
   pull_request:
     branches:
       - master
-
-  # Позволяет запускать этот workflow вручную c вкладки CI/CD
+      - ci-cd
   workflow_dispatch:
 
-# Workflow состоит из одной или нескольких задач (job), выполняемых последовательно или параллельно
 jobs:
-
-  # Этот workflow содержит одну задачу под названием "hello_gitverse"
-  hello_gitverse:
-
-    name: Hello GitVerse
-
-    # Раннер на котором будет выполняться workflow, в данном случае это облачный раннер GitVerse https://gitverse.ru/docs/knowledge-base/actions/cloud-runners/
+  python-check:
+    name: Python lint and compile
     runs-on: ubuntu-latest
 
-    # Шаги представляют собой последовательность действий, выполняемых в рамках задачи
     steps:
-
-      # Клонирует ваш репозиторий в рабочую директорию раннера
-      - name: Checkout your code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Выполняет одну команду
-      - name: Run single shell command
-        run: echo Hello, GitVerse!
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-      # Выполняет набор команд - выводит "Hello, GitVerse!" и содержимое репозитория
-      - name: Run multiple shell commands
+      - name: Install CI dependencies
+        if: hashFiles('requirements.txt') != ''
         run: |
-          echo Hello, GitVerse!
-          echo "Repository contents"
-          ls -la
+          python -m pip install --upgrade pip
+          pip install \
+            pandas pyarrow openpyxl numpy \
+            streamlit plotly pydantic python-dateutil
 
-      # У GitVerse есть контекст, в командах ниже мы выведем несколько значений из него
-      - name: Display event name
-        run: echo ${{ gitverse.event_name }}
+      - name: Syntax check (app and src)
+        if: hashFiles('app.py') != ''
+        run: |
+          python -m py_compile app.py
+          python -m py_compile config/settings.py config/prompts.py
+          python -m py_compile src/data_loader.py src/llm_engine.py src/pipeline.py src/report_generator.py
 
-      - name: Display Workflow
-        run: echo ${{ gitverse.workflow }}
+      - name: Validate Streamlit config
+        if: hashFiles('.streamlit/config.toml') != ''
+        run: test -f .streamlit/config.toml
 
-      - name: Display repository name
-        run: echo ${{ gitverse.Repository }}
-
-      - name: Display repository owner
-        run: echo ${{ gitverse.repository_owner }}
-
-      - name: Display actor
-        run: echo ${{ gitverse.actor }}
+      - name: CI placeholder (no application code yet)
+        if: hashFiles('app.py') == ''
+        run: echo "Application code not in this branch — workflow is ready for merge."
