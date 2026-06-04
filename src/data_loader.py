@@ -2,7 +2,7 @@ import pandas as pd
 from pathlib import Path
 
 #потом можно вынести в файл конфигурации
-OUTPUT_DIR_JSON = Path('../data/json/input')
+OUTPUT_DIR_JSON = Path('../data/json_from_llm')
 REQUIRED_COLUMNS = ['V', 'W', 'Y', 'Z', 'AK']
 
 def load_data(file_source):
