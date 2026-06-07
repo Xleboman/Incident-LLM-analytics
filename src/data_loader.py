@@ -1,10 +1,3 @@
-"""Utilities for loading user-uploaded datasets.
-
-Supported formats: CSV, Excel and Parquet. All functions are framework-agnostic:
-Streamlit passes uploaded file bytes to this module, and the module returns a
-pandas DataFrame plus metadata.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -14,15 +7,17 @@ from typing import BinaryIO
 
 import pandas as pd
 
+# Конфигурация из второго коммита
+OUTPUT_DIR_JSON = Path('../data/json_from_llm')
+REQUIRED_COLUMNS = ['V', 'W', 'Y', 'Z', 'AK']
+
 
 class DataLoadingError(ValueError):
-    """"""
+    """Исключение при ошибках загрузки и валидации данных."""
 
 
 @dataclass(frozen=True)
 class LoadedDataset:
-
-
     dataframe: pd.DataFrame
     filename: str
     extension: str
@@ -38,12 +33,10 @@ class LoadedDataset:
 
 
 def get_extension(filename: str) -> str:
-
     return Path(filename).suffix.lower().lstrip(".")
 
 
 def read_file_bytes(file: BinaryIO | bytes) -> bytes:
-
     if isinstance(file, bytes):
         return file
     if hasattr(file, "getvalue"):
@@ -52,7 +45,6 @@ def read_file_bytes(file: BinaryIO | bytes) -> bytes:
 
 
 def get_excel_sheet_names(file_bytes: bytes) -> list[str]:
-
     try:
         excel = pd.ExcelFile(BytesIO(file_bytes))
         return list(excel.sheet_names)
@@ -67,7 +59,6 @@ def load_dataset(
     sheet_name: str | None = None,
     csv_separator: str | None = None,
 ) -> LoadedDataset:
-    
     extension = get_extension(filename)
     file_bytes = read_file_bytes(file)
 
@@ -78,7 +69,8 @@ def load_dataset(
         if extension == "csv":
             dataframe = _read_csv(file_bytes, csv_separator=csv_separator)
         elif extension in {"xlsx", "xls"}:
-            dataframe = pd.read_excel(BytesIO(file_bytes), sheet_name=sheet_name or 0)
+            # Читаем как str, чтобы сохранить логику второго коммита
+            dataframe = pd.read_excel(BytesIO(file_bytes), sheet_name=sheet_name or 0, dtype=str)
         elif extension == "parquet":
             dataframe = pd.read_parquet(BytesIO(file_bytes))
         else:
@@ -90,10 +82,8 @@ def load_dataset(
     except Exception as exc: 
         raise DataLoadingError(f"Не удалось прочитать файл: {exc}") from exc
 
-    dataframe = normalize_dataframe(dataframe)
-
-    if dataframe.empty:
-        raise DataLoadingError("После чтения получилась пустая таблица.")
+    # Валидация и очистка данных
+    dataframe = validate_and_normalize_dataframe(dataframe)
 
     return LoadedDataset(
         dataframe=dataframe,
@@ -103,27 +93,56 @@ def load_dataset(
     )
 
 
-def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
-
+def validate_and_normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
     df = dataframe.copy()
+    
+    # 1. Сначала приводим имена колонок к строкам и убираем пробелы
     df.columns = [str(column).strip() for column in df.columns]
+    
+    # 2. Проверка обязательных столбцов (из второго коммита)
+    loss = set(REQUIRED_COLUMNS) - set(df.columns)
+    if loss:
+        raise DataLoadingError(f"В файле отсутствуют обязательные столбцы: {loss}")
+        
+    # 3. Оставляем только нужные колонки
+    df = df[REQUIRED_COLUMNS].copy()
+    
+    # 4. Очистка строк и заполнение пустот
+    df = df.fillna('')
+    for col in ['Y', 'Z']:
+        if col in df.columns:
+            df[col] = df[col].astype(str).str.strip()
+            
+    # 5. Удаляем совсем пустые строки/столбцы, если они остались
     df = df.dropna(axis=0, how="all").dropna(axis=1, how="all")
+    
+    if df.empty:
+        raise DataLoadingError("После обработки получилась пустая таблица.")
+        
     return df.reset_index(drop=True)
 
 
-def _read_csv(file_bytes: bytes, *, csv_separator: str | None) -> pd.DataFrame:
+def save_to_json(dataset: LoadedDataset) -> Path:
+    """Функция сохранения результата в JSON (бизнес-логика второго коммита)."""
+    OUTPUT_DIR_JSON.mkdir(parents=True, exist_ok=True)
+    output_file = OUTPUT_DIR_JSON / 'incidents.json'
+    
+    dataset.dataframe.to_json(output_file, orient='records', ensure_ascii=False, indent=2)
+    return output_file
 
+
+def _read_csv(file_bytes: bytes, *, csv_separator: str | None) -> pd.DataFrame:
     buffer = BytesIO(file_bytes)
 
     if csv_separator and csv_separator != "auto":
-        return pd.read_csv(buffer, sep=csv_separator)
+        return pd.read_csv(buffer, sep=csv_separator, dtype=str)
 
     attempts = (
-        {"sep": None, "engine": "python", "encoding": "utf-8-sig"},
-        {"sep": ";", "encoding": "utf-8-sig"},
-        {"sep": ",", "encoding": "utf-8-sig"},
-        {"sep": ";", "encoding": "cp1251"},
-        {"sep": ",", "encoding": "cp1251"},
+        {"sep": None, "engine": "python", "encoding": "utf-8-sig", "dtype": str},
+        {"sep": ";", "encoding": "utf-8-sig", "dtype": str},
+        {"sep": ",", "encoding": "utf-8-sig", "dtype": str},
+        {"sep": ";", "encoding": "cp1251", "dtype": str},
+        {"sep": ",", "encoding": "cp1251", "dtype": str},
     )
 
     last_error: Exception | None = None
