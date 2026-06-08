@@ -14,9 +14,14 @@ venv.bak/
 *.parquet
 
 !assets/*.xlsx
+!base.xlsx
+!test.xlsx
 
 .checkpoints/
 checkpoint_*.json
+data/checkpoints/
+data/llm_cache.sqlite
+data/output/
 
 .cache/
 models/

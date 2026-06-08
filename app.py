@@ -1,431 +1,706 @@
+"""Streamlit: 4 экрана — загрузка, анализ, результаты, выгрузка."""
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import html
+from datetime import datetime
+from io import BytesIO
+from textwrap import dedent
 from typing import Any
 
-import pandas as pd
+import plotly.express as px
 import streamlit as st
+from loguru import logger
 
-from config.settings import (
-    APP_ICON,
-    APP_LAYOUT,
-    APP_TITLE,
-    DEFAULT_PARAMS,
-    MAX_PREVIEW_ROWS,
-    PAGES,
-    SUPPORTED_EXTENSIONS,
-    TIME_GROUPS,
-)
-from src.data_loader import DataLoadingError, get_excel_sheet_names, load_dataset, read_file_bytes
-from src.pipeline import AnalysisResult, detect_columns, run_incident_analysis
-from src.report_generator import build_csv_zip, build_excel_report, build_json_report
+from config import APP_ICON, APP_TITLE, DEFAULT_MODEL, MAX_PREVIEW, PAGES
+from src.data import load_excel
+from src.llm import LLMEngine
+from src.pipeline import PipelineResult, run_pipeline
 
-
-STATE_DEFAULTS: dict[str, Any] = {
-    "page": PAGES[0],
-    "dataset": None,
-    "dataset_meta": None,
-    "params": DEFAULT_PARAMS.copy(),
-    "analysis_result": None,
-    "last_error": None,
-    "run_history": [],
+STATE: dict[str, Any] = {
+    "nav_page": PAGES[0],
+    "file_bytes": None,
+    "filename": None,
+    "preview": None,
+    "settings": {"model": DEFAULT_MODEL, "skip_llm": False, "use_cache": True, "region": "Омская область"},
+    "result": None,
+    "ui_theme": "Светлая",
 }
 
 
 def main() -> None:
+    st.set_page_config(page_title=APP_TITLE, page_icon=APP_ICON, layout="wide")
+    _init_state()
+    _sidebar()
+    _render_styles()
 
-    st.set_page_config(page_title=APP_TITLE, page_icon=APP_ICON, layout=APP_LAYOUT)
-    init_session_state()
-    render_styles()
+    page = st.session_state.nav_page
+    _render_header()
+    _render_process_steps(page)
 
-    st.title(f"{APP_ICON} {APP_TITLE}")
-    st.caption("Каркас Streamlit-приложения для загрузки данных, настройки расчёта, анализа и выгрузки результатов.")
-
-    render_sidebar()
-
-    page = st.session_state.page
     if page == PAGES[0]:
-        render_upload_page()
+        _page_upload()
     elif page == PAGES[1]:
-        render_settings_page()
+        _page_run()
     elif page == PAGES[2]:
-        render_run_page()
-    elif page == PAGES[3]:
-        render_results_page()
-    elif page == PAGES[4]:
-        render_export_page()
+        _page_results()
+    else:
+        _page_export()
 
 
-def init_session_state() -> None:
+def _init_state() -> None:
+    for k, v in STATE.items():
+        if k not in st.session_state:
+            st.session_state[k] = v.copy() if isinstance(v, dict) else v
+    if st.session_state.get("nav_page") not in PAGES:
+        st.session_state.nav_page = PAGES[0]
+    settings = st.session_state.get("settings")
+    if isinstance(settings, dict):
+        settings["skip_llm"] = False
 
-    for key, default_value in STATE_DEFAULTS.items():
-        if key not in st.session_state:
-            st.session_state[key] = default_value.copy() if isinstance(default_value, dict) else default_value
 
+def _render_styles() -> None:
+    theme_name = st.session_state.get("ui_theme", "Светлая")
+    is_dark = theme_name == "Тёмная"
 
-def render_styles() -> None:
+    colors = {
+        "bg_main": "#17160f" if is_dark else "#f4eee1",
+        "surface_base": "#242114" if is_dark else "#ebdcc9",
+        "surface_raised": "#302b1d" if is_dark else "#e6d3ba",
+        "surface_inset": "#1f1c12" if is_dark else "#d9caae",
+        "surface_soft": "rgba(48, 43, 29, 0.82)" if is_dark else "rgba(255, 255, 255, 0.22)",
+        "olive_dark": "#b0b892" if is_dark else "#606642",
+        "olive_medium": "#8f986d" if is_dark else "#888f68",
+        "olive_light": "#606642" if is_dark else "#b0b892",
+        "text_dark": "#f4eee1" if is_dark else "#2b2925",
+        "text_muted": "#c6bba5" if is_dark else "#706b63",
+        "border_color": "rgba(176, 184, 146, 0.45)" if is_dark else "rgba(96, 102, 66, 0.24)",
+        "strong_border": "#b0b892" if is_dark else "#606642",
+    }
 
     st.markdown(
-        """
+        f"""
         <style>
-            .block-container { padding-top: 2rem; padding-bottom: 3rem; }
-            [data-testid="stMetricValue"] { font-size: 1.5rem; }
-            .app-card {
-                border: 1px solid rgba(49, 51, 63, 0.12);
+            @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+            :root {{
+                --bg-main: {colors["bg_main"]};
+                --surface-base: {colors["surface_base"]};
+                --surface-raised: {colors["surface_raised"]};
+                --surface-inset: {colors["surface_inset"]};
+                --surface-soft: {colors["surface_soft"]};
+                --olive-dark: {colors["olive_dark"]};
+                --olive-medium: {colors["olive_medium"]};
+                --olive-light: {colors["olive_light"]};
+                --text-dark: {colors["text_dark"]};
+                --text-muted: {colors["text_muted"]};
+                --border-color: {colors["border_color"]};
+                --strong-border: {colors["strong_border"]};
+                --shadow-soft: 0 4px 10px rgba(96, 102, 66, 0.13);
+                --shadow-medium: 0 8px 18px rgba(96, 102, 66, 0.17);
+            }}
+
+            * {{ box-sizing: border-box; }}
+
+            .stApp {{
+                background:
+                    radial-gradient(circle at top left, rgba(176, 184, 146, 0.22), transparent 34rem),
+                    var(--bg-main);
+                color: var(--text-dark);
+                font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+            }}
+
+            [data-testid="stAppViewContainer"],
+            [data-testid="stHeader"],
+            [data-testid="stToolbar"] {{
+                background: transparent;
+            }}
+
+            .block-container {{
+                max-width: 1420px;
+                padding-top: 2rem;
+                padding-bottom: 3.5rem;
+            }}
+
+            .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+            .stApp p, .stApp li, .stApp label,
+            [data-testid="stMarkdownContainer"],
+            [data-testid="stMarkdownContainer"] * {{
+                font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+            }}
+
+            .stApp .material-icons,
+            .stApp .material-symbols-outlined,
+            .stApp [class*="material-icons"],
+            .stApp [class*="material-symbols"] {{
+                font-family: 'Material Symbols Rounded', 'Material Icons' !important;
+            }}
+
+            .stApp h1 {{
+                color: var(--text-dark);
+                font-size: clamp(2.2rem, 5vw, 5.4rem);
+                line-height: 0.95;
+                letter-spacing: -0.06em;
+                font-weight: 800;
+                margin: 0.4rem 0 1rem 0;
+                text-transform: uppercase;
+            }}
+
+            .stApp h2 {{
+                color: var(--text-dark);
+                font-size: 1.45rem;
+                font-weight: 800;
+                letter-spacing: -0.03em;
+                border-bottom: 2px solid rgba(96, 102, 66, 0.16);
+                padding-bottom: 0.55rem;
+                margin-top: 1.3rem;
+            }}
+
+            .stApp h3 {{
+                color: var(--text-muted);
+                font-size: 0.88rem;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.055em;
+                margin-top: 1.25rem;
+            }}
+
+            [data-testid="stMarkdownContainer"] p,
+            [data-testid="stCaptionContainer"] {{
+                color: var(--text-muted);
+                line-height: 1.65;
+            }}
+
+            .header-section {{
+                width: 100%;
+                border: 1px solid rgba(255, 255, 255, 0.5);
+                background: linear-gradient(135deg, rgba(255,255,255,0.22), rgba(255,255,255,0.06));
+                border-radius: 18px;
+                padding: clamp(1.2rem, 3vw, 2rem);
+                margin-bottom: 1.25rem;
+                box-shadow: var(--shadow-soft);
+            }}
+
+            .header-section .eyebrow {{
+                color: var(--olive-dark);
+                font-weight: 800;
+                letter-spacing: 0.08em;
+                text-transform: uppercase;
+                font-size: 0.78rem;
+                margin-bottom: 0.4rem;
+            }}
+
+            .header-section .subtitle {{
+                max-width: 900px;
+                color: var(--text-muted);
+                font-size: 1.02rem;
+                margin: 0;
+            }}
+
+            .signal-blockquote {{
+                border-left: 4px solid var(--olive-medium);
+                background: rgba(96, 102, 66, 0.07);
+                border-radius: 0 10px 10px 0;
+                padding: 0.9rem 1.1rem;
+                margin-top: 1.2rem;
+                color: var(--olive-dark);
+                font-style: italic;
+                font-weight: 600;
+            }}
+
+            .process-card {{
+                width: 100%;
+                border-radius: 16px;
+                border: 1px solid rgba(255,255,255,0.5);
+                background: var(--surface-soft);
+                padding: 1rem 1.1rem 1.2rem;
+                margin-bottom: 1.4rem;
+            }}
+
+            .process-title {{
+                color: var(--text-muted);
+                text-transform: uppercase;
+                letter-spacing: 0.06em;
+                font-size: 0.78rem;
+                font-weight: 800;
+                margin-bottom: 0.85rem;
+            }}
+
+            .process-steps {{
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 0.75rem;
+                position: relative;
+            }}
+
+            .process-step {{
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 0.55rem;
+                min-height: 4.8rem;
+                position: relative;
+            }}
+
+            .step-dot {{
+                min-width: 2.35rem;
+                width: 2.35rem;
+                height: 2.35rem;
+                border-radius: 50%;
+                border: 2px solid var(--strong-border);
+                background: var(--surface-base);
+                color: var(--text-dark);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-weight: 800;
+                box-shadow: var(--shadow-soft);
+                z-index: 2;
+            }}
+
+            .process-step:not(:last-child)::after {{
+                content: '';
+                position: absolute;
+                top: 1.175rem;
+                left: 2.35rem;
+                right: -0.75rem;
+                height: 3px;
+                background: var(--olive-medium);
+                opacity: 0.72;
+                transform: translateY(-50%);
+                z-index: 1;
+            }}
+
+            .step-label {{
+                color: var(--text-muted);
+                font-size: 0.82rem;
+                line-height: 1.25;
+                font-weight: 700;
+                z-index: 2;
+                max-width: 9.5rem;
+                padding-left: 0.12rem;
+            }}
+
+            .process-step.active .step-dot {{
+                background: var(--olive-light);
+                color: var(--text-dark);
+                box-shadow: 0 0 18px rgba(176, 184, 146, 0.72);
+            }}
+
+            .process-step.done .step-dot {{
+                background: var(--olive-dark);
+                color: var(--bg-main);
+            }}
+
+            [data-testid="stSidebar"] > div:first-child {{
+                background: var(--surface-raised);
+                border-right: 2px solid var(--border-color);
+                box-shadow: var(--shadow-medium);
+            }}
+
+            [data-testid="stSidebar"] h2,
+            [data-testid="stSidebar"] h3,
+            [data-testid="stSidebar"] p,
+            [data-testid="stSidebar"] label,
+            [data-testid="stSidebar"] span {{
+                color: var(--text-dark);
+            }}
+
+            [data-testid="stMetric"] {{
+                background: var(--surface-base);
+                border: 1px solid rgba(255,255,255,0.45);
                 border-radius: 14px;
-                padding: 1rem;
-                background: rgba(250, 250, 250, 0.7);
-            }
+                padding: 0.9rem 1rem;
+                box-shadow: var(--shadow-medium);
+            }}
+
+            [data-testid="stMetricValue"] {{
+                color: var(--olive-dark);
+                font-weight: 800;
+            }}
+
+            [data-testid="stMetricLabel"] p {{
+                color: var(--text-muted);
+                font-weight: 700;
+            }}
+
+            .summary-box {{
+                border-left: 4px solid var(--olive-medium);
+                padding: 1rem 1.15rem;
+                background: rgba(96, 102, 66, 0.08);
+                border-radius: 0 12px 12px 0;
+                margin: 0.6rem 0 1.1rem 0;
+                color: var(--text-dark);
+                font-weight: 500;
+                line-height: 1.65;
+                box-shadow: var(--shadow-soft);
+                white-space: pre-wrap;
+            }}
+
+            .stButton > button,
+            .stDownloadButton > button,
+            button[data-testid="baseButton-secondary"],
+            button[data-testid="baseButton-primary"] {{
+                background: var(--surface-base) !important;
+                border: 2px solid var(--strong-border) !important;
+                color: var(--olive-dark) !important;
+                border-radius: 10px !important;
+                font-weight: 800 !important;
+                box-shadow: var(--shadow-soft) !important;
+                transition: transform 0.18s ease, box-shadow 0.18s ease !important;
+            }}
+
+            .stButton > button:hover,
+            .stDownloadButton > button:hover {{
+                background: var(--surface-raised) !important;
+                transform: translateY(-1px);
+                box-shadow: var(--shadow-medium) !important;
+            }}
+
+            button[data-testid="baseButton-primary"] {{
+                background: var(--olive-dark) !important;
+                color: var(--bg-main) !important;
+            }}
+
+            div[data-baseweb="select"] > div,
+            .stTextInput input,
+            textarea,
+            input {{
+                background-color: var(--surface-inset) !important;
+                color: var(--text-dark) !important;
+                border-color: var(--strong-border) !important;
+                border-radius: 10px !important;
+            }}
+
+            .stFileUploader section {{
+                background: var(--surface-soft) !important;
+                border: 2px dashed var(--olive-medium) !important;
+                border-radius: 16px !important;
+                box-shadow: var(--shadow-soft);
+            }}
+
+            .stFileUploader section:hover {{
+                background: rgba(176,184,146,0.18) !important;
+            }}
+
+            .stRadio > div {{
+                background: rgba(96, 102, 66, 0.05);
+                border-radius: 10px;
+                padding: 0.35rem 0.45rem;
+            }}
+
+            [data-testid="stDataFrame"],
+            [data-testid="stTable"] {{
+                border: 1px solid var(--border-color);
+                border-radius: 14px;
+                overflow: hidden;
+                box-shadow: var(--shadow-soft);
+                background: var(--surface-base);
+            }}
+
+            .stAlert {{
+                border-radius: 12px;
+                box-shadow: var(--shadow-soft);
+            }}
+
+            .streamlit-expanderHeader {{
+                background: var(--surface-soft);
+                border-radius: 10px;
+                color: var(--text-dark) !important;
+                font-weight: 700;
+            }}
+
+            div[data-testid="stExpander"] {{
+                border: 1px solid var(--border-color);
+                border-radius: 12px;
+                background: rgba(255, 255, 255, 0.10);
+                box-shadow: var(--shadow-soft);
+            }}
+
+            hr {{ border-color: rgba(96, 102, 66, 0.18); }}
+
+            @media (max-width: 1100px) {{
+                .process-steps {{ grid-template-columns: 1fr; }}
+                .process-step:not(:last-child)::after {{ display: none; }}
+                .header-section {{ padding: 1rem; }}
+            }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
 
-def render_sidebar() -> None:
+def _render_header() -> None:
+    st.markdown(
+        dedent(
+            f"""
+            <div class="header-section">
+                <div class="eyebrow">ЦИФРОВОЙ ПРОРЫВ ОМСК 2026 · {APP_ICON} {APP_TITLE}</div>
+                <h1>Сигнал региона</h1>
+                <p class="subtitle">
+                    Анализ обращений граждан: загрузка Excel, классификация проблем локальной LLM,
+                    оценка тяжести, ТОП муниципалитетов и справка для руководства.
+                </p>
+                <div class="signal-blockquote">
+                    Excel → LLM-классификация → тяжесть 1–5 → ТОП-10 / ТОП-3 → summary для руководства
+                </div>
+            </div>
+            """
+        ).strip(),
+        unsafe_allow_html=True,
+    )
 
+
+def _render_process_steps(current_page: str) -> None:
+    current_index = PAGES.index(current_page) if current_page in PAGES else 0
+    step_labels = [page.split(". ", 1)[1] if ". " in page else page for page in PAGES]
+
+    steps_html = []
+    for index, label in enumerate(step_labels):
+        state_class = "done" if index < current_index else "active" if index == current_index else ""
+        steps_html.append(
+            f'<div class="process-step {state_class}">'
+            f'<div class="step-dot">{index + 1}</div>'
+            f'<div class="step-label">{html.escape(label)}</div>'
+            f"</div>"
+        )
+
+    st.markdown(
+        '<div class="process-card">'
+        '<div class="process-title">Этапы анализа</div>'
+        f'<div class="process-steps">{"".join(steps_html)}</div>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _summary_box(text: str) -> None:
+    safe = html.escape(text or "")
+    st.markdown(f'<div class="summary-box">{safe}</div>', unsafe_allow_html=True)
+
+
+def _nav_next(current: str, *, label: str | None = None) -> None:
+    try:
+        idx = PAGES.index(current)
+    except ValueError:
+        return
+    if idx >= len(PAGES) - 1:
+        return
+    next_page = PAGES[idx + 1]
+    text = label or f"Далее: {next_page}"
+
+    def _go() -> None:
+        st.session_state.nav_page = next_page
+
+    st.button(text, type="primary", use_container_width=True, on_click=_go)
+
+
+def _sidebar() -> None:
     st.sidebar.header("Навигация")
-    st.sidebar.radio("Страница", PAGES, key="page", label_visibility="collapsed")
+    st.sidebar.radio("Экран", PAGES, key="nav_page", label_visibility="collapsed")
 
     st.sidebar.divider()
-    dataset = get_dataset()
-    result = get_result()
-    st.sidebar.write("**Состояние**")
-    st.sidebar.write("Данные:", "✅ загружены" if dataset is not None else "—")
-    st.sidebar.write("Расчёт:", "✅ выполнен" if result is not None else "—")
+    st.sidebar.write("**Внешний вид**")
+    st.sidebar.radio(
+        "Тема интерфейса",
+        ["Светлая", "Тёмная"],
+        key="ui_theme",
+        horizontal=True,
+    )
 
-    if st.sidebar.button("Сбросить состояние", use_container_width=True):
-        reset_state()
+    st.sidebar.divider()
+    st.sidebar.markdown("**Статус**")
+    st.sidebar.write("Файл:", "✅" if st.session_state.file_bytes else "—")
+    st.sidebar.write("Анализ:", "✅" if st.session_state.result else "—")
+    if st.sidebar.button("Сбросить", use_container_width=True):
+        for k in STATE:
+            del st.session_state[k]
+        _init_state()
         st.rerun()
 
 
-def render_upload_page() -> None:
-
+def _page_upload() -> None:
     st.subheader("1. Загрузка данных")
-    st.write("Загрузите таблицу с инцидентами. Данные сохраняются в `st.session_state`, поэтому не пропадают при переходе между страницами.")
-
-    uploaded_file = st.file_uploader(
-        "Файл с данными",
-        type=list(SUPPORTED_EXTENSIONS),
-        help="Поддерживаются CSV, XLSX, XLS и Parquet.",
+    st.write(
+        "Выберите Excel-файл с обращениями. Используются столбцы **группа тем, тема, регион, "
+        "муниципалитет, населённый пункт** и текст обращения (**текст инцидента**, при пустом — другие поля)."
     )
 
-    if not uploaded_file:
-        render_current_dataset_preview()
+    uploaded = st.file_uploader("Excel-файл", type=["xlsx", "xls"])
+    if uploaded and st.button("Прочитать файл", type="primary", use_container_width=True):
+        try:
+            raw = uploaded.read()
+            df = load_excel(BytesIO(raw))
+            st.session_state.file_bytes = raw
+            st.session_state.filename = uploaded.name
+            st.session_state.preview = df
+            st.session_state.result = None
+            st.success(f"Загружено **{len(df):,}** строк из `{uploaded.name}`.")
+        except Exception as exc:
+            st.error(f"Ошибка: {exc}")
+
+    preview = st.session_state.preview
+    if preview is not None:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Строк", f"{len(preview):,}")
+        c2.metric("Муниципалитетов", preview["municipality"].nunique())
+        c3.metric("С текстом", int((preview["incident_text"].str.len() > 5).sum()))
+        st.dataframe(preview.head(MAX_PREVIEW), use_container_width=True, hide_index=True)
+
+    if st.session_state.file_bytes:
+        _nav_next(PAGES[0], label="Далее: запуск анализа →")
+
+
+def _page_run() -> None:
+    st.subheader("2. Запуск анализа")
+    if not st.session_state.file_bytes:
+        st.info("Сначала загрузите Excel на вкладке «Загрузка данных».")
         return
 
-    file_bytes = read_file_bytes(uploaded_file)
-    extension = uploaded_file.name.split(".")[-1].lower()
+    s = st.session_state.settings
+    s["region"] = st.text_input("Регион в справке", value=s.get("region", "Омская область"))
+    st.session_state.settings = s
 
-    sheet_name = None
-    if extension in {"xlsx", "xls"}:
+    st.write(
+        "Классификация → тяжесть → суть проблемы → группировка по муниципалитетам → "
+        "ТОП-3 / ТОП-10 → справка для руководства."
+    )
+
+    bar = st.progress(0.0)
+    status = st.empty()
+
+    def on_progress(frac: float, msg: str) -> None:
+        bar.progress(min(1.0, frac))
+        status.info(msg)
+
+    if st.button("Запустить анализ загруженного файла", type="primary", use_container_width=True):
         try:
-            sheets = get_excel_sheet_names(file_bytes)
-            sheet_name = st.selectbox("Лист Excel", sheets)
-        except DataLoadingError as exc:
-            st.error(str(exc))
-            return
-
-    csv_separator = None
-    if extension == "csv":
-        csv_separator = st.selectbox(
-            "Разделитель CSV",
-            options=["auto", ",", ";", "\\t"],
-            format_func=lambda value: "авто" if value == "auto" else ("табуляция" if value == "\\t" else value),
-        )
-        if csv_separator == "\\t":
-            csv_separator = "\t"
-
-    if st.button("Прочитать файл", type="primary", use_container_width=True):
-        try:
-            loaded = load_dataset(
-                file_bytes,
-                uploaded_file.name,
-                sheet_name=sheet_name,
-                csv_separator=csv_separator,
+            engine = LLMEngine(model_name=s.get("model"), use_cache=s.get("use_cache", True))
+            result = run_pipeline(
+                BytesIO(st.session_state.file_bytes),
+                engine=engine,
+                skip_llm=s.get("skip_llm", False),
+                region_name=s.get("region", ""),
+                progress=on_progress,
             )
-        except DataLoadingError as exc:
-            st.session_state.last_error = str(exc)
-            st.error(str(exc))
-            return
+            st.session_state.result = result
+            bar.progress(1.0)
+            problems = result.analytics.get("problems_count", 0)
+            if problems == 0:
+                status.warning(
+                    "Анализ завершён, но проблем не найдено. "
+                    "Проверьте, что в файле есть текст обращений."
+                )
+            else:
+                status.success(f"Готово: {problems:,} проблем. Перейдите к результатам.")
+        except Exception as exc:
+            logger.exception("pipeline")
+            status.error(f"Ошибка: {exc}")
 
-        st.session_state.dataset = loaded.dataframe
-        st.session_state.dataset_meta = {
-            "filename": loaded.filename,
-            "extension": loaded.extension,
-            "sheet_name": loaded.sheet_name,
-            "rows_count": loaded.rows_count,
-            "columns_count": loaded.columns_count,
-        }
-        st.session_state.params = {**DEFAULT_PARAMS, **detect_columns(loaded.dataframe)}
-        st.session_state.analysis_result = None
-        st.session_state.last_error = None
-        st.success("Файл прочитан. Колонки для расчёта предварительно определены автоматически.")
-
-    render_current_dataset_preview()
+    result: PipelineResult | None = st.session_state.result
+    if result:
+        c1, c2 = st.columns(2)
+        c1.metric("Строк", result.analytics.get("total_rows", 0))
+        c2.metric("Проблем", result.analytics.get("problems_count", 0))
+        with st.expander("Лог"):
+            for line in result.logs:
+                st.text(line)
+        _nav_next(PAGES[1], label="Далее: результаты →")
 
 
-def render_settings_page() -> None:
-
-    st.subheader("2. Настройка расчёта")
-    dataset = get_dataset()
-    if dataset is None:
-        st.info("Сначала загрузите файл на странице «Загрузка данных».")
+def _page_results() -> None:
+    st.subheader("3. Результаты")
+    result: PipelineResult | None = st.session_state.result
+    if not result:
+        st.info("Сначала запустите анализ.")
         return
 
-    params = {**DEFAULT_PARAMS, **st.session_state.params}
-    columns = [None, *list(dataset.columns)]
+    st.markdown("### Справка для руководства")
+    _summary_box(result.executive_summary)
 
-    st.write("Выберите, какие колонки таблицы отвечают за категорию, статус, даты и текст инцидента.")
-
-    col_left, col_right = st.columns(2)
-    with col_left:
-        params["category_col"] = select_column("Категория / тип инцидента", columns, params.get("category_col"))
-        params["severity_col"] = select_column("Важность / приоритет", columns, params.get("severity_col"))
-        params["status_col"] = select_column("Статус", columns, params.get("status_col"))
-        params["text_col"] = select_column("Текст / описание", columns, params.get("text_col"))
-
-    with col_right:
-        params["created_at_col"] = select_column("Дата создания", columns, params.get("created_at_col"))
-        params["resolved_at_col"] = select_column("Дата решения / закрытия", columns, params.get("resolved_at_col"))
-        params["time_group"] = st.selectbox(
-            "Группировка динамики",
-            list(TIME_GROUPS.keys()),
-            index=list(TIME_GROUPS.values()).index(params.get("time_group", "D"))
-            if params.get("time_group", "D") in TIME_GROUPS.values()
-            else 0,
+    analytics = result.analytics
+    chart = analytics.get("chart")
+    if chart is not None and not chart.empty and "municipality" in chart.columns:
+        st.markdown("### ТОП-10 проблемных муниципалитетов")
+        fig = px.bar(
+            chart.sort_values("problem_count"),
+            x="problem_count",
+            y="municipality",
+            orientation="h",
+            color="mean_severity",
+            color_continuous_scale="Reds",
+            labels={"problem_count": "Проблем", "municipality": "Муниципалитет"},
         )
-        params["time_group"] = TIME_GROUPS[params["time_group"]]
-        params["top_n"] = st.slider("Сколько значений показывать в топах", 3, 50, int(params.get("top_n") or 10))
-
-    st.divider()
-    st.write("**Фильтры перед расчётом**")
-    filter_left, filter_right = st.columns(2)
-    with filter_left:
-        params["date_from"] = st.date_input(
-            "Дата от",
-            value=to_date_value(params.get("date_from")),
-            format="DD.MM.YYYY",
+        fig.update_layout(
+            height=max(300, len(chart) * 40),
+            margin=dict(l=0, r=0, t=30, b=0),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font_family="Plus Jakarta Sans, sans-serif",
         )
-        if isinstance(params["date_from"], date):
-            params["date_from"] = params["date_from"].isoformat()
-    with filter_right:
-        params["date_to"] = st.date_input(
-            "Дата до",
-            value=to_date_value(params.get("date_to")),
-            format="DD.MM.YYYY",
+        st.plotly_chart(fig, use_container_width=True)
+    elif analytics.get("problems_count", 0) == 0:
+        st.warning("Проблемных обращений не выявлено — график и таблицы пусты.")
+
+    top3 = analytics.get("top3")
+    if top3 is not None and not top3.empty:
+        cols = [c for c in ("rank", "municipality", "problem_count", "mean_severity", "example_reason") if c in top3.columns]
+        st.markdown("### ТОП-3")
+        st.dataframe(top3[cols], use_container_width=True, hide_index=True)
+
+    critical = analytics.get("critical")
+    critical_count = analytics.get("critical_count", 0)
+    st.markdown("### Критические обращения (тяжесть 5)")
+    if critical is not None and not critical.empty:
+        st.caption(f"Найдено {critical_count} обращений с максимальной тяжестью — они не всегда видны в среднем рейтинге муниципалитета.")
+        display = critical.copy()
+        display["incident_text"] = display["incident_text"].astype(str).str.slice(0, 250)
+        display = display.rename(
+            columns={
+                "incident_id": "Номер инцидента",
+                "municipality": "Муниципалитет",
+                "settlement": "Населённый пункт",
+                "core_issue": "Суть проблемы",
+                "incident_text": "Текст (фрагмент)",
+            }
         )
-        if isinstance(params["date_to"], date):
-            params["date_to"] = params["date_to"].isoformat()
+        st.dataframe(display, use_container_width=True, hide_index=True)
+    else:
+        st.info("Обращений с тяжестью 5 не выявлено.")
 
-    params["keyword"] = st.text_input("Ключевое слово в описании", value=str(params.get("keyword") or ""))
-
-    params["include_missing_report"] = st.checkbox(
-        "Добавить отчёт по качеству данных",
-        value=bool(params.get("include_missing_report", True)),
-    )
-    params["include_text_terms"] = st.checkbox(
-        "Добавить частые слова из текстовой колонки",
-        value=bool(params.get("include_text_terms", True)),
-    )
-
-    if st.button("Сохранить настройки", type="primary", use_container_width=True):
-        st.session_state.params = params
-        st.success("Настройки сохранены.")
-
-    with st.expander("Текущие параметры"):
-        st.json(params)
+    _nav_next(PAGES[2], label="Далее: выгрузка →")
 
 
-def render_run_page() -> None:
-
-    st.subheader("3. Запуск анализа")
-    dataset = get_dataset()
-    if dataset is None:
-        st.info("Сначала загрузите файл на странице «Загрузка данных».")
+def _page_export() -> None:
+    st.subheader("4. Выгрузка")
+    result: PipelineResult | None = st.session_state.result
+    if not result:
+        st.info("Сначала выполните анализ.")
         return
 
-    st.write("Нажмите кнопку ниже, чтобы передать данные и настройки в расчётный модуль `src/pipeline.py`.")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-    with st.expander("Что будет вызвано"):
-        st.code("run_incident_analysis(dataframe=st.session_state.dataset, params=st.session_state.params)", language="python")
-
-    if st.button("Запустить расчёт", type="primary", use_container_width=True):
-        progress = st.progress(0, text="Подготовка данных...")
-        try:
-            progress.progress(35, text="Выполняется расчёт...")
-            result = run_incident_analysis(dataset, st.session_state.params)
-            progress.progress(80, text="Сохраняем результат в состояние страницы...")
-            st.session_state.analysis_result = result
-            st.session_state.run_history.append(
-                {
-                    "rows": result.summary.get("Всего строк после фильтров"),
-                    "tables": list(result.tables.keys()),
-                }
+    col1, col2 = st.columns(2)
+    with col1:
+        if result.excel_bytes:
+            st.download_button(
+                "Скачать Excel-отчёт",
+                data=result.excel_bytes,
+                file_name=f"incident_top_report_{stamp}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True,
             )
-            progress.progress(100, text="Готово")
-            st.success("Расчёт выполнен. Перейдите на страницу «Результаты» или «Выгрузка».")
-        except Exception as exc:  
-            st.session_state.last_error = str(exc)
-            st.error(f"Ошибка расчёта: {exc}")
-
-    result = get_result()
-    if result is not None:
-        render_summary_metrics(result)
-
-
-def render_results_page() -> None:
-
-    st.subheader("4. Результаты")
-    result = get_result()
-    if result is None:
-        st.info("Сначала запустите расчёт.")
-        return
-
-    render_summary_metrics(result)
-
-    if result.warnings:
-        with st.expander("Предупреждения"):
-            for warning in result.warnings:
-                st.warning(warning)
-
-    for table_name, table in result.tables.items():
-        st.markdown(f"### {table_name}")
-        st.dataframe(table, use_container_width=True, hide_index=True)
-        render_table_chart(table_name, table)
-
-
-def render_export_page() -> None:
-
-    st.subheader("5. Выгрузка")
-    result = get_result()
-    if result is None:
-        st.info("Сначала запустите расчёт.")
-        return
-
-    st.write("Скачайте результат в нужном формате. Файлы формируются из сохранённого состояния `analysis_result`.")
-
-    excel_bytes = build_excel_report(result)
-    csv_zip_bytes = build_csv_zip(result)
-    json_bytes = build_json_report(result)
-
-    col_excel, col_csv, col_json = st.columns(3)
-    with col_excel:
+        else:
+            st.warning("Excel-отчёт не сформирован (нет данных для ТОП-3/10).")
+    with col2:
         st.download_button(
-            "Скачать Excel",
-            data=excel_bytes,
-            file_name="incident_analytics_report.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Скачать текстовую справку",
+            data=result.executive_summary.encode("utf-8"),
+            file_name=f"summary_{stamp}.txt",
+            mime="text/plain",
             use_container_width=True,
         )
-    with col_csv:
-        st.download_button(
-            "Скачать CSV ZIP",
-            data=csv_zip_bytes,
-            file_name="incident_analytics_tables.zip",
-            mime="application/zip",
-            use_container_width=True,
-        )
-    with col_json:
-        st.download_button(
-            "Скачать JSON",
-            data=json_bytes,
-            file_name="incident_analytics_report.json",
-            mime="application/json",
-            use_container_width=True,
-        )
-
-
-def render_current_dataset_preview() -> None:
-
-    dataset = get_dataset()
-    meta = st.session_state.dataset_meta
-    if dataset is None or not meta:
-        st.info("Пока данные не загружены.")
-        return
-
-    st.success(f"Загружен файл: {meta['filename']} — {meta['rows_count']} строк, {meta['columns_count']} колонок.")
-    st.dataframe(dataset.head(MAX_PREVIEW_ROWS), use_container_width=True, hide_index=True)
-
-
-def render_summary_metrics(result: AnalysisResult) -> None:
-
-    summary_items = list(result.summary.items())
-    if not summary_items:
-        return
-
-    columns = st.columns(min(4, len(summary_items)))
-    for index, (label, value) in enumerate(summary_items[:8]):
-        columns[index % len(columns)].metric(label, value)
-
-    with st.expander("Полная сводка"):
-        st.dataframe(
-            pd.DataFrame([{"Показатель": key, "Значение": value} for key, value in result.summary.items()]),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-
-def render_table_chart(table_name: str, table: pd.DataFrame) -> None:
-
-    if table.empty:
-        return
-
-    if table_name == "Динамика инцидентов" and {"Период", "Количество"}.issubset(table.columns):
-        chart_data = table.set_index("Период")[["Количество"]]
-        st.line_chart(chart_data)
-    elif "Количество" in table.columns and len(table.columns) >= 2:
-        x_column = table.columns[0]
-        chart_data = table[[x_column, "Количество"]].set_index(x_column)
-        st.bar_chart(chart_data)
-
-
-def select_column(label: str, options: list[str | None], current_value: str | None) -> str | None:
-
-    index = options.index(current_value) if current_value in options else 0
-    return st.selectbox(
-        label,
-        options=options,
-        index=index,
-        format_func=lambda value: "— не выбрано —" if value is None else str(value),
-    )
-
-
-def to_date_value(value: Any) -> date | None:
-
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value[:10])
-        except ValueError:
-            return None
-    return None
-
-
-def get_dataset() -> pd.DataFrame | None:
-
-    dataset = st.session_state.get("dataset")
-    return dataset if isinstance(dataset, pd.DataFrame) else None
-
-
-def get_result() -> AnalysisResult | None:
-
-    result = st.session_state.get("analysis_result")
-    return result if isinstance(result, AnalysisResult) else None
-
-
-def reset_state() -> None:
-
-    for key in list(STATE_DEFAULTS.keys()):
-        if key in st.session_state:
-            del st.session_state[key]
-    init_session_state()
 
 
 if __name__ == "__main__":

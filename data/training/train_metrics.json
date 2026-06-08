@@ -1,0 +1,11 @@
+{
+  "total_rows": 9999,
+  "problems": 0,
+  "problem_rate_pct": 0.0,
+  "mean_severity": 0,
+  "municipalities": 34,
+  "top_issues": {},
+  "trained_at": "2026-06-07T19:27:59.604829",
+  "source": "C:\\Users\\zuzin\\OneDrive\\Рабочий стол\\reps\\llm-analys\\base.xlsx",
+  "max_rows": 10000
+}

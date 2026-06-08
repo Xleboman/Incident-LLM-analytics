@@ -1,51 +1,36 @@
-name: Incident Analytics CI/CD
+name: Incident Analytics CI
 
 on:
   push:
-    branches:
-      - master
-      - ci-cd
+    branches: [master, main, ci-cd]
   pull_request:
-    branches:
-      - master
-      - ci-cd
+    branches: [master, main, ci-cd]
   workflow_dispatch:
 
 jobs:
-  python-check:
-    name: Python lint and compile
+  check:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements.txt
 
-      - name: Install CI dependencies
-        if: hashFiles('requirements.txt') != ''
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install \
-            pandas pyarrow openpyxl numpy \
-            streamlit plotly pydantic python-dateutil
+          pip install -r requirements.txt pytest
 
-      - name: Syntax check (app and src)
-        if: hashFiles('app.py') != ''
+      - name: Syntax check
         run: |
-          python -m py_compile app.py
-          python -m py_compile config/settings.py config/prompts.py
-          python -m py_compile src/data_loader.py src/llm_engine.py src/pipeline.py src/report_generator.py
+          python -m py_compile config.py app.py
+          python -m py_compile src/data.py src/analytics.py src/llm.py src/report.py src/pipeline.py src/train.py train_test.py
 
-      - name: Validate Streamlit config
-        if: hashFiles('.streamlit/config.toml') != ''
-        run: test -f .streamlit/config.toml
+      - name: Streamlit config
+        run: grep -q "maxUploadSize = 2000" .streamlit/config.toml
 
-      - name: CI placeholder (no application code yet)
-        if: hashFiles('app.py') == ''
-        run: echo "Application code not in this branch — workflow is ready for merge."
+      - name: Tests
+        run: python -m pytest tests/test_core.py -q
