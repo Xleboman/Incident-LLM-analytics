@@ -1,8 +1,7 @@
-"""Конфигурация, промпты и Pydantic-модели ответа LLM."""
-
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -11,15 +10,6 @@ DATA_DIR = ROOT / "data"
 CACHE_DB = DATA_DIR / "llm_cache.sqlite"
 CHECKPOINT_DIR = DATA_DIR / "checkpoints"
 OUTPUT_DIR = DATA_DIR / "output"
-TRAINING_DIR = DATA_DIR / "training"
-
-# Датасеты: обучение / тест
-BASE_XLSX = ROOT / "base.xlsx"
-TEST_XLSX = ROOT / "test.xlsx"
-LABELED_BASE = TRAINING_DIR / "base_labeled.parquet"
-FEW_SHOT_FILE = TRAINING_DIR / "few_shot.json"
-TRAIN_METRICS = TRAINING_DIR / "train_metrics.json"
-TEST_METRICS = TRAINING_DIR / "test_metrics.json"
 
 EXCEL_HEADERS = (
     "Номер инцидента",
@@ -69,30 +59,62 @@ PAGES = (
     "1. Загрузка данных",
     "2. Запуск анализа",
     "3. Результаты",
-    "4. Выгрузка",
 )
 
-TRAIN_SAMPLE_DEFAULT = 5_000
-FEW_SHOT_COUNT = 6
+FEW_SHOT_EXAMPLES: list[dict[str, Any]] = [
+    {
+        "text": "Во дворе по ул. Ленина, 12 огромная яма — машины объезжают по газону, создаётся аварийная ситуация.",
+        "is_problem": True,
+        "severity": 4,
+        "core_issue": "яма во дворе",
+    },
+    {
+        "text": "Третий день нет отопления в квартире, батареи холодные, дети мёрзнут.",
+        "is_problem": True,
+        "severity": 4,
+        "core_issue": "отсутствие отопления",
+    },
+    {
+        "text": "На остановке не горит освещение, вечером опасно выходить из автобуса.",
+        "is_problem": True,
+        "severity": 3,
+        "core_issue": "нет освещения",
+    },
+    {
+        "text": "Спасибо за оперативное решение вопроса с вывозом мусора!",
+        "is_problem": False,
+        "severity": 1,
+        "core_issue": "благодарность",
+    },
+    {
+        "text": "Подскажите, куда обратиться за справкой о составе семьи?",
+        "is_problem": False,
+        "severity": 1,
+        "core_issue": "консультация",
+    },
+    {
+        "text": "Реклама криптовалюты в комментариях, удалите спам.",
+        "is_problem": False,
+        "severity": 1,
+        "core_issue": "спам",
+    },
+]
 
-INCIDENT_SYSTEM = "Ты аналитик обращений граждан. Отвечай только валидным JSON."
+INCIDENT_SYSTEM = (
+    "Ты аналитик обращений граждан. Отвечай только валидным JSON. "
+    "Все текстовые поля строго на русском языке, без иероглифов и латиницы."
+)
 
 INCIDENT_PROMPT = """\
-Изучи текст инцидента и верни строго действительный JSON-объект без лишнего текста и markdown.
+Изучи данные инцидента и верни строго действительный JSON-объект без лишнего текста и markdown.
 Ключи:
 - "is_problem" (boolean: true — реальная проблема/жалоба; false — благодарность, вопрос, спам)
 - "severity" (integer 1–5: 1 консультация, 5 критическая авария/ЧС)
-- "core_issue" (string: суть проблемы, 3–5 слов)
+- "core_issue" (string: суть проблемы на русском, 3–5 слов, только кириллица)
 
+Группа: {group}
+Тема: {theme}
 Текст инцидента: {text}"""
-
-SUMMARY_SYSTEM = "Ты помощник руководителя региона. Пиши кратко на русском, без markdown."
-
-SUMMARY_PROMPT = """\
-По данным трёх самых проблемных муниципалитетов подготовь справку для руководства (5–8 предложений).
-
-Данные:
-{payload}"""
 
 
 class IncidentLLMResponse(BaseModel):
@@ -104,7 +126,7 @@ class IncidentLLMResponse(BaseModel):
     @classmethod
     def clamp_severity(cls, v: object) -> int:
         try:
-            n = int(v)  # type: ignore[arg-type]
+            n = int(v)
         except (TypeError, ValueError):
             return 1
         return max(1, min(5, n))
@@ -112,4 +134,6 @@ class IncidentLLMResponse(BaseModel):
     @field_validator("core_issue", mode="before")
     @classmethod
     def strip_issue(cls, v: object) -> str:
-        return str(v or "не определено").strip()[:120]
+        from src.text_utils import sanitize_russian
+
+        return sanitize_russian(str(v or ""))

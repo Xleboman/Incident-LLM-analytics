@@ -15,19 +15,24 @@ from llama_cpp import Llama
 from config import (
     CACHE_DB,
     DEFAULT_MODEL,
+    FEW_SHOT_EXAMPLES,
     INCIDENT_PROMPT,
     INCIDENT_SYSTEM,
     LLM_MAX_TOKENS,
     LLM_TEMPERATURE,
     IncidentLLMResponse,
 )
+from src.text_utils import has_foreign_script, sanitize_russian
 
 
 def _is_stale_cache_entry(data: dict[str, Any]) -> bool:
+    issue = str(data.get("core_issue", "")).strip()
+    if has_foreign_script(issue):
+        return True
     return (
         not data.get("is_problem")
         and int(data.get("severity", 1)) == 1
-        and str(data.get("core_issue", "")).strip() in ("не определено", "—", "")
+        and issue in ("не определено", "—", "")
     )
 
 
@@ -118,19 +123,7 @@ class LLMEngine:
 
         self.cache = SQLiteCache() if use_cache else None
         self._model: Llama | None = None
-        self._few_shot: list[dict[str, Any]] = []
-        self._load_few_shot_from_disk()
-
-    def _load_few_shot_from_disk(self) -> None:
-        try:
-            from config import FEW_SHOT_FILE
-            if FEW_SHOT_FILE.is_file():
-                self._few_shot = json.loads(FEW_SHOT_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            self._few_shot = []
-
-    def set_few_shot(self, examples: list[dict[str, Any]]) -> None:
-        self._few_shot = examples[:12]
+        self._few_shot = list(FEW_SHOT_EXAMPLES)
 
     @property
     def ready(self) -> bool:
@@ -168,9 +161,10 @@ class LLMEngine:
             )
         return "\n".join(lines) + "\n\n"
 
-    def analyze_one(self, text: str) -> dict[str, Any]:
+    def analyze_one(self, text: str, group: str = "", theme: str = "") -> dict[str, Any]:
+        cache_key = f"{text}|{group}|{theme}"
         if self.cache:
-            cached = self.cache.get(text)
+            cached = self.cache.get(cache_key)
             if cached:
                 return cached
 
@@ -178,7 +172,11 @@ class LLMEngine:
             return IncidentLLMResponse().model_dump()
 
         try:
-            user_instruction = f"{self._few_shot_block()}{INCIDENT_PROMPT.format(text=(text or '')[:4000])}"
+            user_instruction = f"{self._few_shot_block()}{INCIDENT_PROMPT.format(
+                group=(group or "Не указано")[:200],
+                theme=(theme or "Не указано")[:200],
+                text=(text or "")[:4000]
+            )}"
 
             messages = [
                 {"role": "system", "content": INCIDENT_SYSTEM},
@@ -194,93 +192,51 @@ class LLMEngine:
             response_only = response["choices"][0]["message"]["content"]
             parsed = parse_response(response_only)
             result = parsed.model_dump()
+            result["core_issue"] = sanitize_russian(result.get("core_issue", ""))
         except Exception as exc:
             logger.error("analyze_one error: {}", exc)
             return IncidentLLMResponse().model_dump()
 
         if self.cache and not _is_stale_cache_entry(result):
-            self.cache.set(text, result)
+            self.cache.set(cache_key, result)
         return result
 
     def analyze_batch(
-        self, 
-        texts: list[str], 
+        self,
+        texts: list[str],
+        groups: list[str] | None = None,
+        themes: list[str] | None = None,
         on_progress: Callable[[int, int], None] | None = None
     ) -> list[dict[str, Any]]:
         if not texts:
             return []
-        
+
+        groups = groups or [""] * len(texts)
+        themes = themes or [""] * len(texts)
+
         logger.info("Начало пакетной обработки на CPU (всего элементов: {})", len(texts))
-        
+
         results = []
         total = len(texts)
-        
+
         for i, text in enumerate(texts):
-            res = self.analyze_one(text)
+            res = self.analyze_one(text, groups[i] if i < len(groups) else "", themes[i] if i < len(themes) else "")
             results.append(res)
-            
+
             if on_progress is not None:
                 try:
                     on_progress(i + 1, total)
                 except Exception as exc:
                     logger.warning("Ошибка вызова on_progress: {}", exc)
-                    
+
         return results
 
     def analyze_all(
         self,
         texts: list[str],
+        groups: list[str] | None = None,
+        themes: list[str] | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> list[dict[str, Any]]:
-        return self.analyze_batch(texts, on_progress=on_progress)
-
-    def executive_summary(self, results: list[dict[str, Any]] | list[str]) -> str:
-        if not results:
-            return "Нет данных для формирования отчета."
-            
-        if not self.ready:
-            return _fallback_executive_summary(results)
-
-        try:
-            from config import SUMMARY_SYSTEM, SUMMARY_PROMPT
-
-            formatted_data = json.dumps(results, ensure_ascii=False, indent=2)[:6000]
-            user_instruction = SUMMARY_PROMPT.format(payload=formatted_data)
-            messages = [
-                {"role": "system", "content": SUMMARY_SYSTEM},
-                {"role": "user", "content": user_instruction},
-            ]
-            response = self._model.create_chat_completion(
-                messages=messages,
-                max_tokens=LLM_MAX_TOKENS,
-                temperature=LLM_TEMPERATURE,
-            )
-            
-            return response["choices"][0]["message"]["content"].strip()
-
-        except Exception as exc:
-            logger.error("executive_summary error: {}", exc)
-            return _fallback_executive_summary(results)
-
-    @staticmethod
-    def template_executive_summary(results: list[dict[str, Any]] | list[str]) -> str:
-        return _fallback_executive_summary(results)
-
-
-def _fallback_executive_summary(results: list[dict[str, Any]] | list[str]) -> str:
-    if not results:
-        return "Нет данных для формирования отчета."
-    lines = ["Краткая сводка по наиболее проблемным муниципалитетам:"]
-    for i, item in enumerate(results, start=1):
-        if isinstance(item, dict):
-            muni = item.get("municipality", "—")
-            count = item.get("problem_count", "—")
-            sev = item.get("mean_severity", "—")
-            reason = item.get("reason", "")
-            issues = item.get("top_core_issues", [])
-            tail = f" Типовые сути: {', '.join(issues)}." if issues else ""
-            lines.append(f"{i}. {muni}: {count} проблем, средняя тяжесть {sev}.{tail} {reason}".strip())
-        else:
-            lines.append(f"{i}. {item}")
-    return "\n".join(lines)
+        return self.analyze_batch(texts, groups, themes, on_progress=on_progress)
 

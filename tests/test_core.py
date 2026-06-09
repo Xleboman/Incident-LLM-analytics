@@ -49,6 +49,14 @@ def test_analytics_empty_problems():
     assert r["chart"].empty
 
 
+def test_sanitize_russian():
+    from src.text_utils import sanitize_russian
+
+    assert "不清" not in sanitize_russian("дорога не чистится, 不清除将影响儿童安全, снег")
+    assert "снег" in sanitize_russian("дорога не чистится, 不清除将影响儿童安全, снег")
+    assert sanitize_russian("нет воды") == "нет воды"
+
+
 def test_analytics_top():
     df = pd.DataFrame(
         {

@@ -7,6 +7,8 @@ from typing import BinaryIO, Iterator
 import pandas as pd
 from loguru import logger
 
+from src.text_utils import sanitize_russian
+
 from config import (
     CATEGORY_COLS,
     CHECKPOINT_DIR,
@@ -92,7 +94,7 @@ def merge_llm(df: pd.DataFrame, results: list[dict]) -> pd.DataFrame:
     n = min(len(df), len(results))
     problems = [bool(results[i].get("is_problem", False)) for i in range(n)]
     severities = [int(results[i].get("severity", 1)) for i in range(n)]
-    issues = [str(results[i].get("core_issue", "не определено")) for i in range(n)]
+    issues = [sanitize_russian(str(results[i].get("core_issue", ""))) for i in range(n)]
     pad = len(df) - n
     problems.extend([False] * pad)
     severities.extend([1] * pad)

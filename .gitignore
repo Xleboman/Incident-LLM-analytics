@@ -14,8 +14,6 @@ venv.bak/
 *.parquet
 
 !assets/*.xlsx
-!base.xlsx
-!test.xlsx
 
 .checkpoints/
 checkpoint_*.json

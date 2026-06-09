@@ -6,11 +6,32 @@ import pandas as pd
 from loguru import logger
 
 from config import EXAMPLES_PER_DISTRICT, TOP_N_CHART, TOP_N_SUMMARY
+from src.text_utils import sanitize_russian
+
+
+def categorize_issue(issue: str) -> str:
+    issue_lower = str(issue).lower()
+    categories = {
+        "ЖКХ": ["вод", "канализ", "отоплен", "газ", "свет", "электр", "мусор", "уборк", "сантех", "квартир", "дом", "подъезд"],
+        "Дороги": ["дорог", "яма", "асфальт", "тротуар", "разметк", "светофор", "знак", "пешеход", "переход"],
+        "Образование": ["школ", "детск", "сад", "учеб", "класс", "учител", "преподавател", "образован"],
+        "Здравоохранение": ["медицин", "больниц", "поликлин", "аптек", "врач", "здоров", "медицинск"],
+        "Социальная сфера": ["пенси", "пособи", "льгот", "социальн", "выплат", "материальн"],
+        "Благоустройство": ["парк", "сквер", "аллея", "зелен", "дерев", "клумб", "огражд", "лавочк"],
+        "Администрация": ["администрац", "чиновник", "документ", "заявлен", "обращен", "ответ"],
+    }
+    for category, keywords in categories.items():
+        if any(keyword in issue_lower for keyword in keywords):
+            return category
+    return "Прочее"
 
 
 def filter_problems(df: pd.DataFrame) -> pd.DataFrame:
     try:
-        return df[df["is_problem"].astype(bool)].copy()
+        problems = df[df["is_problem"].astype(bool)].copy()
+        if "core_issue" in problems.columns:
+            problems["category"] = problems["core_issue"].apply(categorize_issue)
+        return problems
     except Exception as exc:
         logger.error("filter_problems: {}", exc)
         return df.iloc[0:0].copy()
@@ -18,7 +39,9 @@ def filter_problems(df: pd.DataFrame) -> pd.DataFrame:
 
 def _top_issues(series: pd.Series, n: int = 3) -> list[str]:
     try:
-        return series.astype(str).value_counts().head(n).index.tolist()
+        cleaned = series.astype(str).map(lambda v: sanitize_russian(v, fallback=""))
+        cleaned = cleaned[cleaned != ""]
+        return cleaned.value_counts().head(n).index.tolist()
     except Exception:
         return []
 
@@ -58,25 +81,29 @@ def add_examples(problems: pd.DataFrame, rankings: pd.DataFrame) -> pd.DataFrame
     if rankings.empty:
         return rankings
 
-    examples, reasons = [], []
+    examples, reasons, categories = [], [], []
     for muni in rankings["municipality"]:
         try:
             sub = problems[problems["municipality"] == muni].sort_values("severity", ascending=False)
             texts = sub["incident_text"].astype(str).head(EXAMPLES_PER_DISTRICT).tolist()
             issues = _top_issues(sub["core_issue"], 2)
+            cats = _top_issues(sub["category"], 3) if "category" in sub.columns else []
             reason = (
                 f"{len(sub)} проблем, средняя тяжесть {sub['severity'].mean():.1f}. "
                 f"Типовые сути: {', '.join(issues) or '—'}."
             )
             examples.append(texts)
             reasons.append(reason)
+            categories.append(cats)
         except Exception:
             examples.append([])
             reasons.append("—")
+            categories.append([])
 
     out = rankings.copy()
     out["example_texts"] = examples
     out["example_reason"] = reasons
+    out["top_categories"] = categories
     return out
 
 
@@ -105,6 +132,7 @@ def build_critical_incidents(df: pd.DataFrame, *, severity: int = 5) -> pd.DataF
         critical["incident_id"] = critical.index.astype(str)
 
     out = critical[["incident_id", "municipality", "settlement", "core_issue", "incident_text"]].copy()
+    out["core_issue"] = out["core_issue"].astype(str).map(lambda v: sanitize_russian(v))
     return out.reset_index(drop=True)
 
 

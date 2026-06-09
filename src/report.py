@@ -21,6 +21,7 @@ def _to_report_df(rankings: pd.DataFrame) -> pd.DataFrame:
     for _, r in rankings.iterrows():
         examples = r.get("example_texts") or []
         issues = r.get("top_core_issues") or []
+        categories = r.get("top_categories") or []
         rows.append(
             {
                 "Ранг": r.get("rank"),
@@ -29,6 +30,7 @@ def _to_report_df(rankings: pd.DataFrame) -> pd.DataFrame:
                 "Кол-во проблем": r.get("problem_count"),
                 "Средняя тяжесть": round(float(r.get("mean_severity", 0)), 2),
                 "ТОП сути": ", ".join(issues) if isinstance(issues, list) else str(issues),
+                "ТОП категорий": ", ".join(categories) if isinstance(categories, list) else str(categories),
                 "Почему в топе": r.get("example_reason", ""),
                 "Примеры обращений": "\n---\n".join(map(str, examples)),
             }
