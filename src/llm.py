@@ -6,11 +6,9 @@ import os
 import re
 import sqlite3
 from typing import Any, Callable
-from huggingface_hub import hf_hub_download
 
 from loguru import logger
 from pydantic import ValidationError
-from llama_cpp import Llama
 
 from config import (
     CACHE_DB,
@@ -23,6 +21,21 @@ from config import (
     IncidentLLMResponse,
 )
 from src.text_utils import has_foreign_script, sanitize_russian
+
+_DEFAULT_MODEL_PATH = "models/qwen2.5-7b-instruct-q3_k_m.gguf"
+
+
+def _resolve_model_path() -> str:
+    try:
+        from huggingface_hub import hf_hub_download
+
+        return hf_hub_download(
+            repo_id="Qwen/Qwen2.5-7B-Instruct-GGUF",
+            filename="qwen2.5-7b-instruct-q3_k_m.gguf",
+            local_files_only=True,
+        )
+    except Exception:
+        return _DEFAULT_MODEL_PATH
 
 
 def _is_stale_cache_entry(data: dict[str, Any]) -> bool:
@@ -111,18 +124,9 @@ class LLMEngine:
         use_cache: bool = True,
     ) -> None:
         self.model_name = model_name or os.getenv("LLM_MODEL_NAME", DEFAULT_MODEL)
-
-        try:
-            self.model_path = hf_hub_download(
-                repo_id="Qwen/Qwen2.5-7B-Instruct-GGUF",
-                filename="qwen2.5-7b-instruct-q3_k_m.gguf",
-                local_files_only=True
-            )
-        except Exception:
-            self.model_path = "models/qwen2.5-7b-instruct-q3_k_m.gguf"
-
+        self.model_path = _resolve_model_path()
         self.cache = SQLiteCache() if use_cache else None
-        self._model: Llama | None = None
+        self._model: Any = None
         self._few_shot = list(FEW_SHOT_EXAMPLES)
 
     @property
@@ -136,7 +140,9 @@ class LLMEngine:
             logger.info("Загрузка локальной GGUF модели на CPU: {}", self.model_path)
             if not os.path.exists(self.model_path):
                 raise FileNotFoundError(f"Файл модели не найден по пути: {self.model_path}")
-            
+
+            from llama_cpp import Llama
+
             self._model = Llama(
                 model_path=self.model_path,
                 n_ctx=2048,
