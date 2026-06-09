@@ -172,11 +172,12 @@ class LLMEngine:
             return IncidentLLMResponse().model_dump()
 
         try:
-            user_instruction = f"{self._few_shot_block()}{INCIDENT_PROMPT.format(
+            prompt_body = INCIDENT_PROMPT.format(
                 group=(group or "Не указано")[:200],
                 theme=(theme or "Не указано")[:200],
-                text=(text or "")[:4000]
-            )}"
+                text=(text or "")[:4000],
+            )
+            user_instruction = f"{self._few_shot_block()}{prompt_body}"
 
             messages = [
                 {"role": "system", "content": INCIDENT_SYSTEM},
