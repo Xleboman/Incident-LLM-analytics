@@ -57,7 +57,6 @@ TOP_N_SUMMARY = 3
 EXAMPLES_PER_DISTRICT = 3
 
 USE_GPU = True
-ML_DEVICE = "cuda"
 LOCAL_LLM_N_GPU_LAYERS = -1
 
 ML_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -69,7 +68,6 @@ ML_PROBLEM_THRESHOLD = 0.32
 ML_GRAY_ZONE_LOW = 0.22
 ML_GRAY_ZONE_HIGH = 0.45
 
-USE_LOCAL_LLM = True
 LLM_MODELS_DIR = ROOT / "models"
 LOCAL_LLM_GGUF_FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 LOCAL_LLM_HF_REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
@@ -101,16 +99,8 @@ THEME_CELADON = "#99D19C"
 THEME_AQUA = "#79C7C5"
 THEME_FROST = "#ADE1E5"
 
-DEFAULT_REGION = "Омская область"
-
 APP_TITLE = "Аналитика обращений граждан"
 APP_ICON = "📊"
-MAX_PREVIEW = 500
-PAGES = (
-"1. Загрузка данных",
-"2. Запуск анализа",
-"3. Результаты",
-)
 
 FEW_SHOT_EXAMPLES: list[dict[str, Any]] = [
 {

@@ -28,14 +28,3 @@ def calculate_sla_metrics(df: pl.DataFrame) -> pl.DataFrame:
 (pl.col("closing_dt") - pl.col("creation_dt")).dt.total_hours().alias("resolution_hours"),
 (pl.col("closing_dt") - pl.col("creation_dt")).dt.total_days().alias("resolution_days"),
 )
-
-def calculate_municipality_sla(df: pl.DataFrame) -> pl.DataFrame:
-    if "resolution_hours" not in df.columns:
-        return pl.DataFrame()
-    return df.group_by("municipality").agg(
-pl.col("resolution_hours").mean().alias("avg_resolution_hours"),
-pl.col("resolution_hours").median().alias("median_resolution_hours"),
-pl.col("resolution_hours").max().alias("max_resolution_hours"),
-pl.col("resolution_days").mean().alias("avg_resolution_days"),
-pl.len().alias("total_incidents"),
-)

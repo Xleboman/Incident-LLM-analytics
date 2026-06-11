@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from io import BytesIO
-from pathlib import Path
 
 import pandas as pd
 from loguru import logger
@@ -77,13 +76,3 @@ def build_excel(top10: pd.DataFrame, top3: pd.DataFrame, critical: pd.DataFrame 
         logger.error("build_excel: {}", exc)
         raise
     return buffer.getvalue()
-
-def save_excel(
-    top10: pd.DataFrame,
-    top3: pd.DataFrame,
-    path: Path,
-    critical: pd.DataFrame | None = None,
-) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(build_excel(top10, top3, critical))
-    return path

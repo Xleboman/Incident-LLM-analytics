@@ -96,54 +96,6 @@ list_id: str = "critical",
             key_prefix=f"{list_id}_exp{exp_i}",
             )
 
-def resolve_district_name_from_click(
-clicked_feature: dict[str, Any] | None,
-catalog: pd.DataFrame,
-) -> str:
-    if not clicked_feature or not isinstance(clicked_feature, dict):
-        return ""
-    props = clicked_feature.get("properties") or {}
-    name = str(props.get("district_name", "")).strip()
-    if name and not catalog.empty and name in catalog["district_name"].astype(str).tolist():
-        return name
-    key = str(props.get("district_key", "")).strip()
-    if key and not catalog.empty and "district_key" in catalog.columns:
-        match = catalog[catalog["district_key"].astype(str) == key]
-        if not match.empty:
-            return str(match.iloc[0]["district_name"])
-        return name
-
-def district_click_signature(clicked_feature: dict[str, Any] | None) -> str:
-    if not clicked_feature or not isinstance(clicked_feature, dict):
-        return ""
-    props = clicked_feature.get("properties") or {}
-    key = str(props.get("district_key", "")).strip()
-    if key:
-        return key
-    return str(props.get("district_name", "")).strip()
-
-def apply_map_district_click(
-clicked_feature: dict[str, Any] | None,
-*,
-catalog: pd.DataFrame,
-picker_key: str,
-click_store_key: str,
-) -> None:
-    sig = district_click_signature(clicked_feature)
-    if not sig:
-        return
-    picked = resolve_district_name_from_click(clicked_feature, catalog)
-    if not picked:
-        return
-    names = catalog["district_name"].astype(str).tolist() if not catalog.empty else []
-    if picked not in names:
-        return
-    if st.session_state.get(click_store_key) == sig:
-        return
-    st.session_state[click_store_key] = sig
-    st.session_state[picker_key] = picked
-    st.rerun()
-
 def render_district_side_panel(
 *,
 selected_name: str,
@@ -169,16 +121,16 @@ panel_id: str = "map",
     if r.get("excel_municipalities") and str(r.get("excel_municipalities")) != "—":
         st.caption(f"Муниципалитеты (Excel): {r.get('excel_municipalities')}")
 
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Обращений", int(r.get("problem_count", 0)))
-        m2.metric("Ср. тяжесть", str(r.get("mean_severity_str", "—")))
-        m3.metric("Критических (5)", int(r.get("critical_count", 0)))
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Обращений", int(r.get("problem_count", 0)))
+    m2.metric("Ср. тяжесть", str(r.get("mean_severity_str", "—")))
+    m3.metric("Критических (5)", int(r.get("critical_count", 0)))
 
-        st.markdown("##### Критическая тяжесть (5)")
-        district_critical = filter_critical_for_district(critical, district_key)
-        safe_key = district_key or selected_name.replace(" ", "_")
-        render_critical_incident_cards(
+    st.markdown("##### Критическая тяжесть (5)")
+    district_critical = filter_critical_for_district(critical, district_key)
+    safe_key = district_key or selected_name.replace(" ", "_")
+    render_critical_incident_cards(
         district_critical,
         key_prefix=f"{panel_id}_{safe_key}",
         text_max_len=220,
-        )
+    )

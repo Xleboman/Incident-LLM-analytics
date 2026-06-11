@@ -24,10 +24,23 @@ def categorize_issue(issue: str) -> str:
             return category
     return "Прочее"
 
+def _ensure_core_issue(df: pd.DataFrame) -> pd.DataFrame:
+    if "core_issue" in df.columns:
+        return df
+    out = df.copy()
+    if "category" in out.columns:
+        out["core_issue"] = out["category"].astype(str)
+    elif "theme" in out.columns:
+        out["core_issue"] = out["theme"].astype(str)
+    else:
+        out["core_issue"] = ""
+    return out
+
+
 def filter_problems(df: pd.DataFrame) -> pd.DataFrame:
     try:
         problems = df[df["is_problem"].astype(bool)].copy()
-        if "core_issue" in problems.columns:
+        if "category" not in problems.columns and "core_issue" in problems.columns:
             problems["category"] = problems["core_issue"].apply(categorize_issue)
         return problems
     except Exception as exc:
@@ -135,7 +148,8 @@ def _build_chart(top10: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=list(CHART_COLUMNS))
     return top10[list(CHART_COLUMNS)].copy()
 
-def build_analytics(df: pd.DataFrame, *, slim: bool = False) -> dict[str, Any]:
+def build_analytics(df: pd.DataFrame) -> dict[str, Any]:
+    df = _ensure_core_issue(df)
     problems = filter_problems(df)
     rankings = rank_districts(problems)
     enriched = add_examples(problems, rankings)

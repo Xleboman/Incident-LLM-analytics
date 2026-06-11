@@ -17,25 +17,6 @@ def _format_number(value: Any, digits: int = 1) -> str:
         return f"{int(number):,}".replace(",", "\u00a0")
     return f"{number:.{digits}f}".replace(".", ",")
 
-def render_summary(text_summary: str | None) -> None:
-    st.markdown(
-        "<div class='sr-section-label'>Сводка для руководства</div>",
-        unsafe_allow_html=True,
-    )
-    summary = (text_summary or "").strip()
-    if not summary:
-        st.info("Справка пока не сформирована.")
-        return
-    st.markdown(
-        f"""
-        <div class="sr-summary-card">
-            <div class="sr-summary-icon">📋</div>
-            <div class="sr-summary-body">{summary}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
 def render_charts(df: pd.DataFrame | None, *, critical: pd.DataFrame | None = None) -> None:
     st.markdown(
         "<div class='sr-section-label'>Аналитика по муниципалитетам</div>",

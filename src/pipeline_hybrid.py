@@ -156,7 +156,7 @@ def run_hybrid_pipeline(
 
         def _analytics() -> tuple[pd.DataFrame, dict]:
             pdf = df.to_pandas()
-            built = build_analytics(pdf, slim=False)
+            built = build_analytics(pdf)
             built["anomalies"] = detect_anomalies(pdf)
             return pdf, built
 
