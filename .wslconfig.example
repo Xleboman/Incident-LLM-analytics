@@ -1,0 +1,5 @@
+# Скопируйте в C:\Users\<ваш_user>\.wslconfig и выполните: wsl --shutdown
+[wsl2]
+memory=8GB
+processors=4
+swap=4GB

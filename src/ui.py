@@ -8,7 +8,6 @@ import streamlit as st
 
 _REQUIRED_CHART_COLUMNS = {"municipality", "problem_count", "mean_severity"}
 
-
 def _format_number(value: Any, digits: int = 1) -> str:
     try:
         number = float(value)
@@ -17,7 +16,6 @@ def _format_number(value: Any, digits: int = 1) -> str:
     if number.is_integer():
         return f"{int(number):,}".replace(",", "\u00a0")
     return f"{number:.{digits}f}".replace(".", ",")
-
 
 def render_summary(text_summary: str | None) -> None:
     st.markdown(
@@ -38,8 +36,7 @@ def render_summary(text_summary: str | None) -> None:
         unsafe_allow_html=True,
     )
 
-
-def render_charts(df: pd.DataFrame | None) -> None:
+def render_charts(df: pd.DataFrame | None, *, critical: pd.DataFrame | None = None) -> None:
     st.markdown(
         "<div class='sr-section-label'>Аналитика по муниципалитетам</div>",
         unsafe_allow_html=True,

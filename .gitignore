@@ -15,11 +15,12 @@ venv.bak/
 
 !assets/*.xlsx
 
-.checkpoints/
-checkpoint_*.json
-data/checkpoints/
-data/llm_cache.sqlite
 data/output/
+data/gis/*.shp
+data/gis/*.shx
+data/gis/*.dbf
+data/gis/*.prj
+data/gis/*.cpg
 
 .cache/
 models/

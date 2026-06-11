@@ -27,7 +27,7 @@ jobs:
       - name: Syntax check
         run: |
           python -m py_compile config.py app.py
-          python -m py_compile src/data.py src/analytics.py src/llm.py src/report.py src/pipeline.py src/summary.py src/ui.py src/text_utils.py
+          python -m py_compile src/data.py src/analytics.py src/report.py src/summary.py src/ui.py src/text_utils.py src/pipeline_hybrid.py src/local_llm.py
 
       - name: Streamlit config
         run: grep -q "maxUploadSize = 2000" .streamlit/config.toml

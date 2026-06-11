@@ -7,7 +7,6 @@ import pandas as pd
 
 from src.text_utils import sanitize_russian
 
-
 def build_executive_report(analytics: dict[str, Any], *, region_name: str = "") -> str:
     total = int(analytics.get("total_rows", 0))
     problems_count = int(analytics.get("problems_count", 0))
@@ -68,7 +67,6 @@ def build_executive_report(analytics: dict[str, Any], *, region_name: str = "") 
 
     lines.extend(_recommendations(top3, critical_count, problems_count))
     return "\n".join(lines)
-
 
 def _recommendations(top3: pd.DataFrame, critical_count: int, problems_count: int) -> list[str]:
     out = ["4. ВЫВОДЫ И РЕКОМЕНДАЦИИ"]

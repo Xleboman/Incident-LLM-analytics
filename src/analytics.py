@@ -8,7 +8,6 @@ from loguru import logger
 from config import EXAMPLES_PER_DISTRICT, TOP_N_CHART, TOP_N_SUMMARY
 from src.text_utils import sanitize_russian
 
-
 def categorize_issue(issue: str) -> str:
     issue_lower = str(issue).lower()
     categories = {
@@ -25,7 +24,6 @@ def categorize_issue(issue: str) -> str:
             return category
     return "Прочее"
 
-
 def filter_problems(df: pd.DataFrame) -> pd.DataFrame:
     try:
         problems = df[df["is_problem"].astype(bool)].copy()
@@ -36,7 +34,6 @@ def filter_problems(df: pd.DataFrame) -> pd.DataFrame:
         logger.error("filter_problems: {}", exc)
         return df.iloc[0:0].copy()
 
-
 def _top_issues(series: pd.Series, n: int = 3) -> list[str]:
     try:
         cleaned = series.astype(str).map(lambda v: sanitize_russian(v, fallback=""))
@@ -45,6 +42,7 @@ def _top_issues(series: pd.Series, n: int = 3) -> list[str]:
     except Exception:
         return []
 
+_top_values = _top_issues
 
 def rank_districts(problems: pd.DataFrame) -> pd.DataFrame:
     if problems.empty:
@@ -76,7 +74,6 @@ def rank_districts(problems: pd.DataFrame) -> pd.DataFrame:
     out["rank"] = out.index + 1
     return out
 
-
 def add_examples(problems: pd.DataFrame, rankings: pd.DataFrame) -> pd.DataFrame:
     if rankings.empty:
         return rankings
@@ -106,9 +103,7 @@ def add_examples(problems: pd.DataFrame, rankings: pd.DataFrame) -> pd.DataFrame
     out["top_categories"] = categories
     return out
 
-
 CHART_COLUMNS = ("municipality", "problem_count", "mean_severity")
-
 
 def build_critical_incidents(df: pd.DataFrame, *, severity: int = 5) -> pd.DataFrame:
     problems = filter_problems(df)
@@ -135,14 +130,12 @@ def build_critical_incidents(df: pd.DataFrame, *, severity: int = 5) -> pd.DataF
     out["core_issue"] = out["core_issue"].astype(str).map(lambda v: sanitize_russian(v))
     return out.reset_index(drop=True)
 
-
 def _build_chart(top10: pd.DataFrame) -> pd.DataFrame:
     if top10.empty or not all(c in top10.columns for c in CHART_COLUMNS):
         return pd.DataFrame(columns=list(CHART_COLUMNS))
     return top10[list(CHART_COLUMNS)].copy()
 
-
-def build_analytics(df: pd.DataFrame) -> dict[str, Any]:
+def build_analytics(df: pd.DataFrame, *, slim: bool = False) -> dict[str, Any]:
     problems = filter_problems(df)
     rankings = rank_districts(problems)
     enriched = add_examples(problems, rankings)

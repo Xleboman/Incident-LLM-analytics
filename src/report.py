@@ -12,7 +12,6 @@ _HEADER = PatternFill("solid", fgColor="1F4E79")
 _FONT = Font(color="FFFFFF", bold=True)
 _WRAP = Alignment(wrap_text=True, vertical="top")
 
-
 def _to_report_df(rankings: pd.DataFrame) -> pd.DataFrame:
     if rankings.empty:
         return pd.DataFrame({"Сообщение": ["Проблем не найдено"]})
@@ -37,7 +36,6 @@ def _to_report_df(rankings: pd.DataFrame) -> pd.DataFrame:
         )
     return pd.DataFrame(rows)
 
-
 def _style_sheet(ws) -> None:
     for cell in ws[1]:
         cell.fill = _HEADER
@@ -51,7 +49,6 @@ def _style_sheet(ws) -> None:
             max(len(str(c.value or "")) for c in col) + 2, 55
         )
 
-
 def _to_critical_df(critical: pd.DataFrame) -> pd.DataFrame:
     if critical.empty:
         return pd.DataFrame({"Сообщение": ["Обращений с тяжестью 5 не найдено"]})
@@ -64,7 +61,6 @@ def _to_critical_df(critical: pd.DataFrame) -> pd.DataFrame:
             "incident_text": "Текст обращения",
         }
     )
-
 
 def build_excel(top10: pd.DataFrame, top3: pd.DataFrame, critical: pd.DataFrame | None = None) -> bytes:
     buffer = BytesIO()
@@ -81,7 +77,6 @@ def build_excel(top10: pd.DataFrame, top3: pd.DataFrame, critical: pd.DataFrame 
         logger.error("build_excel: {}", exc)
         raise
     return buffer.getvalue()
-
 
 def save_excel(
     top10: pd.DataFrame,

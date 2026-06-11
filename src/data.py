@@ -18,10 +18,8 @@ from config import (
     TEXT_SOURCE_COLS,
 )
 
-
 class DataError(ValueError):
     pass
-
 
 def _coalesce_incident_text(df: pd.DataFrame) -> pd.DataFrame:
     parts = [df[c].astype(str).str.strip() for c in TEXT_SOURCE_COLS if c in df.columns]
@@ -38,7 +36,6 @@ def _coalesce_incident_text(df: pd.DataFrame) -> pd.DataFrame:
     df["incident_text"] = combined
     df = df.drop(columns=[c for c in TEXT_SOURCE_COLS if c in df.columns])
     return df
-
 
 def load_excel(source: str | Path | BinaryIO | bytes, *, nrows: int | None = None) -> pd.DataFrame:
     try:
@@ -63,7 +60,6 @@ def load_excel(source: str | Path | BinaryIO | bytes, *, nrows: int | None = Non
     df = df[df["incident_text"].str.len() > 0]
     return optimize_dtypes(df.dropna(how="all").reset_index(drop=True))
 
-
 def optimize_dtypes(df: pd.DataFrame) -> pd.DataFrame:
     try:
         for col in CATEGORY_COLS:
@@ -76,18 +72,15 @@ def optimize_dtypes(df: pd.DataFrame) -> pd.DataFrame:
         logger.warning("Частичная ошибка оптимизации типов: {}", exc)
     return df
 
-
 def iter_chunks(df: pd.DataFrame, size: int = CHUNK_SIZE) -> Iterator[pd.DataFrame]:
     for start in range(0, len(df), size):
         yield df.iloc[start : start + size].copy()
-
 
 def save_checkpoint(df: pd.DataFrame, name: str) -> Path:
     CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
     path = CHECKPOINT_DIR / f"{name}.parquet"
     df.to_parquet(path, index=False)
     return path
-
 
 def merge_llm(df: pd.DataFrame, results: list[dict]) -> pd.DataFrame:
     out = df.copy()

@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import base64
 import html
-from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from textwrap import dedent
 from typing import Any
 
-import pandas as pd
 import streamlit as st
 from loguru import logger
 
-from config import APP_ICON, APP_TITLE, DEFAULT_MODEL, MAX_PREVIEW, PAGES, ROOT
-from src.data import load_excel
-from src.llm import LLMEngine
-from src.pipeline import PipelineResult, run_pipeline
-from src.ui import render_charts, render_summary
+from config import APP_ICON, APP_TITLE, ROOT
+from src.data_polars import load_excel_polars_with_stats
+from src.memory_guard import free_memory
+from src.pipeline_hybrid import PipelineResult, run_hybrid_pipeline
+from src.ui_results import render_results_page
+
+REGION_NAME = "Омская область"
 
 ASSETS = ROOT / "assets"
 LOGOS = ASSETS / "logos"
@@ -24,68 +24,57 @@ FONTS = ASSETS / "fonts"
 ILLUSTRATIONS = ASSETS / "illustrations"
 
 STATE: dict[str, Any] = {
-    "nav_page": PAGES[0],
     "file_bytes": None,
     "filename": None,
-    "preview": None,
-    "settings": {"model": DEFAULT_MODEL, "skip_llm": False, "use_cache": True, "region": "Омская область"},
+    "preview_total_rows": 0,
+    "settings": {"enable_llm": True, "region": REGION_NAME},
     "result": None,
     "ui_theme": "Светлая",
-    "sidebar_open": True,
+    "sidebar_open": False,
+    "chat_panel_open": False,
 }
-
-REAL_FILE_COLUMNS = [
-    "Дата создания", "Дата окончания", "Группа тем", "Тема", "Регион", "Муниципалитет",
-    "Населенный пункт", "Улица", "Дом", "Объект старый", "Объект", "Тип инцидента",
-    "Итог", "Есть медиафайл в ответе", "Есть медиафайл в сообщении", "Урл поста",
-    "Урл блога", "Текст инцидента", "1ый ответ ПИ", "2ой ответ ПИ", "3ий ответ ПИ",
-    "Причина закрытия", "Аудитория", "Вовлеченность", "URL автора", "Аккаунт публикации ответа",
-    "Теги", "Примечание", "Время попадания на шаг оценка удовлетворенности", "Опрос отправлен",
-]
-
 
 def main() -> None:
     st.set_page_config(page_title=APP_TITLE, page_icon=APP_ICON, layout="wide", initial_sidebar_state="collapsed")
     _init_state()
     _render_styles()
 
-    if st.session_state.get("sidebar_open", True):
+    if st.session_state.get("sidebar_open", False):
         side_col, main_col = st.columns([0.26, 0.74], gap="large")
         with side_col:
             _side_panel()
         with main_col:
             _render_main_content()
     else:
-        st.markdown('<div class="sr-open-menu-wrap"></div>', unsafe_allow_html=True)
-        if st.button("☰ Открыть меню", key="open_sidebar", use_container_width=False):
-            st.session_state.sidebar_open = True
-            st.rerun()
         _render_main_content()
 
-
 def _render_main_content() -> None:
-    _render_header()
-    _render_process_steps(st.session_state.nav_page)
+    _render_header(show_menu=not st.session_state.get("sidebar_open", False))
+    _page_workflow()
 
-    page = st.session_state.nav_page
-    if page == PAGES[0]:
-        _page_upload()
-    elif page == PAGES[1]:
-        _page_run()
-    else:
-        _page_results_export()
-
+def _reset_session_data() -> None:
+    keep_theme = st.session_state.get("ui_theme", "Светлая")
+    keep_sidebar = st.session_state.get("sidebar_open", False)
+    for key, value in STATE.items():
+        st.session_state[key] = value.copy() if isinstance(value, dict) else value
+    st.session_state.ui_theme = keep_theme
+    st.session_state.sidebar_open = keep_sidebar
+    for extra in (
+        "semantic_index",
+        "semantic_index_path",
+        "last_citizen_response",
+        "chat_messages",
+        "_ui_llm",
+    ):
+        st.session_state.pop(extra, None)
+    free_memory(deep=True)
 
 def _init_state() -> None:
+    if st.session_state.pop("_reset_data", False):
+        _reset_session_data()
     for key, value in STATE.items():
         if key not in st.session_state:
             st.session_state[key] = value.copy() if isinstance(value, dict) else value
-    if st.session_state.get("nav_page") not in PAGES:
-        st.session_state.nav_page = PAGES[0]
-    settings = st.session_state.get("settings")
-    if isinstance(settings, dict):
-        settings["skip_llm"] = False
-
 
 def _b64(path: Path) -> str:
     try:
@@ -93,11 +82,9 @@ def _b64(path: Path) -> str:
     except FileNotFoundError:
         return ""
 
-
 def _img_src(path: Path, mime: str) -> str:
     encoded = _b64(path)
     return f"data:{mime};base64,{encoded}" if encoded else ""
-
 
 def _font_face(name: str, filename: str, weight: int) -> str:
     path = FONTS / filename
@@ -112,7 +99,6 @@ def _font_face(name: str, filename: str, weight: int) -> str:
         f"font-weight:{weight};font-style:normal;font-display:swap;}}"
     )
 
-
 def _render_styles() -> None:
     is_dark = st.session_state.get("ui_theme") == "Тёмная"
     font_css = "\n".join(
@@ -126,37 +112,39 @@ def _render_styles() -> None:
 
     if is_dark:
         palette = {
-            "bg": "#050608",
-            "bg2": "#0B0D11",
-            "surface": "#0F1218",
-            "surface2": "#151A22",
-            "text": "#F6F8FC",
-            "muted": "#A9B4C7",
-            "line": "rgba(255,255,255,.10)",
-            "line2": "rgba(255,255,255,.16)",
-            "accent": "#2F7DFF",
-            "accent2": "#76B7FF",
-            "soft": "rgba(47,125,255,.12)",
-            "shadow": "none",
-            "logo_bg": "rgba(255,255,255,.92)",
-            "logo_shadow": "0 0 0 1px rgba(255,255,255,.10)",
+            "bg": "#000501",
+            "bg2": "#06120E",
+            "surface": "#0C1814",
+            "surface2": "#142620",
+            "text": "#EAF7F4",
+            "muted": "#99D19C",
+            "line": "rgba(173,225,229,.12)",
+            "line2": "rgba(121,199,197,.28)",
+            "accent": "#73AB84",
+            "accent2": "#79C7C5",
+            "soft": "rgba(115,171,132,.18)",
+            "shadow": "0 12px 32px rgba(0,5,1,.35)",
+            "logo_bg": "rgba(12,24,20,.92)",
+            "logo_shadow": "0 0 0 1px rgba(121,199,197,.18)",
+            "app_bg": "linear-gradient(180deg, #000501 0%, #0A1A15 55%, #0C1814 100%)",
         }
     else:
         palette = {
-            "bg": "#FFFFFF",
-            "bg2": "#F7FAFF",
+            "bg": "#F2FAF9",
+            "bg2": "#E4F5F3",
             "surface": "#FFFFFF",
-            "surface2": "#F0F3FA",
-            "text": "#07142E",
-            "muted": "#5C6B82",
-            "line": "#E3EAF5",
-            "line2": "#CBD8EA",
-            "accent": "#1F7AFF",
-            "accent2": "#55AAFF",
-            "soft": "#EEF6FF",
-            "shadow": "0 10px 24px rgba(7,20,46,.045)",
-            "logo_bg": "transparent",
-            "logo_shadow": "none",
+            "surface2": "#EAF7F5",
+            "text": "#000501",
+            "muted": "#3F5F56",
+            "line": "rgba(115,171,132,.28)",
+            "line2": "rgba(121,199,197,.42)",
+            "accent": "#73AB84",
+            "accent2": "#79C7C5",
+            "soft": "rgba(173,225,229,.45)",
+            "shadow": "0 10px 28px rgba(0,5,1,.06)",
+            "logo_bg": "rgba(255,255,255,.78)",
+            "logo_shadow": "0 0 0 1px rgba(115,171,132,.16)",
+            "app_bg": "linear-gradient(165deg, #ADE1E5 0%, #E8F7F5 32%, #F8FDFC 68%, #FFFFFF 100%)",
         }
 
     st.markdown(
@@ -182,14 +170,17 @@ def _render_styles() -> None:
         }}
         * {{ box-sizing: border-box; }}
         .stApp {{
-            background: var(--sr-bg);
+            background: {palette['app_bg']};
             color: var(--sr-text);
             font-family: 'Avenir Next Cyr', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         }}
         [data-testid="stAppViewContainer"], [data-testid="stHeader"], [data-testid="stToolbar"] {{ background: transparent; }}
         .block-container {{
             max-width: 1600px;
-            padding: 1.2rem 1.5rem 4rem 1.5rem;
+            padding: 0.35rem 1.5rem 3rem 1.5rem;
+        }}
+        [data-testid="stAppViewContainer"] .main .block-container {{
+            padding-top: 0.35rem;
         }}
         .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp li, .stApp label,
         [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] * {{
@@ -225,16 +216,16 @@ def _render_styles() -> None:
         .stApp h2 {{ font-size: 1.35rem; font-weight: 600; margin: 0 0 .8rem; }}
         .stApp h3 {{ font-size: 1.08rem; font-weight: 600; margin: 0 0 .6rem; }}
         .sr-topbar {{
-            display:flex; align-items:center; justify-content:space-between; gap: 1.25rem;
-            margin-bottom: 1.35rem; min-height: 38px;
+            display:flex; align-items:center; justify-content:space-between; gap: 1rem;
+            margin-bottom: 0.85rem; min-height: 0;
         }}
         .sr-brands {{
-            display:flex; align-items:center; gap: .9rem; min-width:0;
-            padding:.35rem .55rem; border-radius: 14px; background: var(--sr-logo-bg); box-shadow: var(--sr-logo-shadow);
+            display:flex; align-items:center; gap: .75rem; min-width:0;
+            padding: 0; background: transparent; box-shadow: none; border-radius: 0;
         }}
-        .sr-gov-logo {{height:38px; max-width:240px; width:auto; object-fit:contain;}}
-        .sr-signal-logo {{height:74px; max-width:320px; width:auto; object-fit:contain;}}
-        .sr-divider {{height:30px; width:1px; background:var(--sr-line-2);}}
+        .sr-gov-logo {{height:34px; max-width:220px; width:auto; object-fit:contain; display:block;}}
+        .sr-signal-logo {{height:52px; max-width:260px; width:auto; object-fit:contain; display:block;}}
+        .sr-divider {{height:28px; width:1px; background:var(--sr-line-2); flex:0 0 1px;}}
         .sr-context {{
             color:var(--sr-muted) !important; font-size:.94rem; white-space:nowrap;
         }}
@@ -254,8 +245,8 @@ def _render_styles() -> None:
             overflow-wrap: anywhere;
         }}
         .sr-hero {{
-            position:relative; overflow:hidden; padding: 1rem 0 2.7rem 0; margin-bottom: 1rem;
-            min-height: 380px;
+            position:relative; overflow:hidden; padding: 0.35rem 0 2rem 0; margin-bottom: 0.75rem;
+            min-height: 320px;
             border-bottom: 1px solid var(--sr-line);
         }}
         .sr-hero-city {{
@@ -278,12 +269,12 @@ def _render_styles() -> None:
             display:flex; align-items:center; gap:.75rem; padding:.72rem .85rem; border:1px solid var(--sr-line);
             border-radius: 14px; background: var(--sr-surface); min-height: 56px;
         }}
-        .sr-step.active {{ background: var(--sr-soft); border-color: rgba(31,122,255,.32); }}
+        .sr-step.active {{ background: var(--sr-soft); border-color: rgba(115,171,132,.45); }}
         .sr-step-num {{
             width:32px; height:32px; border-radius:50%; display:flex; align-items:center; justify-content:center;
             font-weight:600; border:1px solid var(--sr-line-2); color:var(--sr-muted); flex:0 0 32px;
         }}
-        .sr-step.active .sr-step-num {{ background:var(--sr-accent); border-color:var(--sr-accent); color:#fff; }}
+        .sr-step.active .sr-step-num {{ background:var(--sr-accent); border-color:var(--sr-accent); color:
         .sr-step-label {{ color:var(--sr-text); font-size:.96rem; font-weight:600; }}
         .sr-grid {{ display:grid; grid-template-columns:minmax(0,2.2fr) minmax(280px,.95fr); gap:1rem; align-items:stretch; }}
         .sr-cards3 {{ display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:1.15rem; margin-top:1.15rem; }}
@@ -295,7 +286,7 @@ def _render_styles() -> None:
         .sr-card-title {{ font-size:1.1rem; font-weight:600; margin-bottom:.65rem; color:var(--sr-text); }}
         .sr-card-text {{ color:var(--sr-muted) !important; font-size:.94rem; line-height:1.55; margin:0; }}
         .sr-upload-zone {{
-            border:1.5px dashed rgba(31,122,255,.45); border-radius:16px; background:var(--sr-bg-2);
+            border:1.5px dashed rgba(115,171,132,.55); border-radius:16px; background:var(--sr-bg-2);
             min-height: 168px; display:flex; align-items:center; justify-content:center; text-align:center; padding:1.2rem;
             margin: .75rem 0 1rem;
         }}
@@ -328,7 +319,6 @@ def _render_styles() -> None:
         .sr-summary-icon {{ font-size: 1.5rem; flex: 0 0 auto; }}
         .sr-summary-body {{ color: var(--sr-muted); font-size: .96rem; }}
 
-
         /* Нативный st.sidebar не используется: меню отрисовано как обычная
            колонка приложения, поэтому оно стабильно видно и закрывается. */
         section[data-testid="stSidebar"] {{ display: none !important; }}
@@ -349,7 +339,7 @@ def _render_styles() -> None:
             background: var(--sr-surface) !important; color: var(--sr-text) !important;
         }}
         button[data-testid="baseButton-primary"] {{
-            background: var(--sr-accent) !important; color:#fff !important; border-color:var(--sr-accent) !important;
+            background: var(--sr-accent) !important; color:
         }}
         .stButton > button:disabled, .stDownloadButton > button:disabled, button:disabled {{
             background: var(--sr-surface-2) !important; color: var(--sr-muted) !important; opacity: 1 !important;
@@ -358,8 +348,8 @@ def _render_styles() -> None:
             color: var(--sr-muted) !important; opacity: 1 !important;
         }}
         .stButton > button:hover, .stDownloadButton > button:hover {{ transform: translateY(-1px); border-color:var(--sr-accent) !important; color: var(--sr-text) !important; }}
-        button[kind="primary"], button[data-testid="baseButton-primary"] {{ background: var(--sr-accent) !important; color:#fff !important; border-color:var(--sr-accent) !important; }}
-        button[kind="primary"] p, button[data-testid="baseButton-primary"] p {{ color:#fff !important; }}
+        button[kind="primary"], button[data-testid="baseButton-primary"] {{ background: var(--sr-accent) !important; color:
+        button[kind="primary"] p, button[data-testid="baseButton-primary"] p {{ color:
         button:disabled, button[data-testid="baseButton-primary"]:disabled, button[data-testid="baseButton-secondary"]:disabled {{
             background: var(--sr-surface-2) !important;
             border-color: var(--sr-line-2) !important;
@@ -375,11 +365,18 @@ def _render_styles() -> None:
         div[data-testid="column"] .stButton button[kind="primary"],
         div[data-testid="column"] button[data-testid="baseButton-primary"] {{
             background: var(--sr-accent) !important;
-            color: #fff !important;
+            color:
             border-color: var(--sr-accent) !important;
         }}
         div[data-testid="column"] .stButton button[kind="primary"] p,
-        div[data-testid="column"] button[data-testid="baseButton-primary"] p {{ color:#fff !important; }}
+        div[data-testid="column"] button[data-testid="baseButton-primary"] p {{ color:
+        div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {{
+            color: var(--sr-accent) !important;
+            border-bottom-color: var(--sr-accent) !important;
+        }}
+        div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {{
+            color: var(--sr-accent-2) !important;
+        }}
         .stFileUploader section {{
             background: var(--sr-bg-2) !important; border:1px solid var(--sr-line-2) !important;
             border-radius:14px !important; padding:.75rem !important; min-height:52px !important;
@@ -403,27 +400,45 @@ def _render_styles() -> None:
         [data-testid="stDataFrame"], [data-testid="stTable"] {{ border:1px solid var(--sr-line); border-radius:16px; overflow:hidden; }}
         .stAlert, div[data-testid="stExpander"] {{ border-radius:16px; }}
         header[data-testid="stHeader"] {{
-            height: 2.75rem;
+            height: 0 !important;
+            min-height: 0 !important;
             background: transparent !important;
             pointer-events: none !important;
         }}
         .stDeployButton, [data-testid="stToolbar"] {{ display:none !important; }}
 
-
         div[data-testid="stHorizontalBlock"]:has(.sr-sidebar-marker) {{ align-items: flex-start; }}
-        div[data-testid="stHorizontalBlock"]:has(.sr-sidebar-marker) > div[data-testid="column"]:first-child {{ padding-top: 0 !important; }}
+        div[data-testid="stHorizontalBlock"]:has(.sr-sidebar-marker) > div[data-testid="column"]:first-child {{
+            padding-top: 0 !important;
+            animation: sr-drawer-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.sr-sidebar-marker) > div[data-testid="column"]:last-child {{
+            animation: sr-content-shift 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
         div[data-testid="stHorizontalBlock"]:has(.sr-sidebar-marker) > div[data-testid="column"]:first-child [data-testid="stVerticalBlock"] {{ gap: .45rem; }}
         div[data-testid="stHorizontalBlock"]:has(.sr-sidebar-marker) > div[data-testid="column"]:first-child [data-testid="stVerticalBlockBorderWrapper"] {{
-            position: sticky; top: .75rem; background: var(--sr-surface); border-color: var(--sr-line);
+            position: sticky; top: .35rem; background: var(--sr-surface); border-color: var(--sr-line);
             border-radius:18px; box-shadow: var(--sr-shadow); padding-top: .15rem;
+            transition: box-shadow 0.3s ease, transform 0.3s ease;
+        }}
+        @keyframes sr-drawer-in {{
+            from {{ opacity: 0; transform: translateX(-20px); }}
+            to {{ opacity: 1; transform: translateX(0); }}
+        }}
+        @keyframes sr-content-shift {{
+            from {{ opacity: 0.88; transform: translateX(12px); }}
+            to {{ opacity: 1; transform: translateX(0); }}
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.sr-header-strip) {{
+            align-items: center !important;
+            margin-bottom: 0.15rem;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.sr-header-strip) > div[data-testid="column"]:first-child .stButton button {{
+            min-height: 40px !important;
+            padding: 0.45rem 0.7rem !important;
+            font-size: 0.9rem !important;
         }}
         .sr-wide-section {{ width:100%; margin-top: 1.25rem; }}
-        .sr-open-menu-wrap {{ position: relative; z-index: 10; margin-top: .35rem; margin-bottom: 1rem; display: inline-block; }}
-        .sr-open-menu-wrap + div[data-testid="stButton"] button,
-        div[data-testid="stVerticalBlock"] > div:has(.sr-open-menu-wrap) + div[data-testid="stButton"] button {{
-            min-height: 48px !important;
-            padding: .65rem 1.1rem !important;
-        }}
         .sr-dataframe-wide [data-testid="stDataFrame"] {{ width: 100% !important; }}
         .sr-dataframe-wide [data-testid="stDataFrame"] > div {{ width: 100% !important; }}
         .stMarkdown a[href^="#"], a.anchor-link, a.header-link, .stHeading a, [data-testid="stMarkdownContainer"] a[href^="#"] {{ display:none !important; }}
@@ -457,20 +472,12 @@ def _render_styles() -> None:
         unsafe_allow_html=True,
     )
 
-
-def _toggle_sidebar() -> None:
-    st.session_state.sidebar_open = not bool(st.session_state.get("sidebar_open", True))
-
-
 def _side_panel() -> None:
     st.markdown('<span class="sr-sidebar-marker"></span>', unsafe_allow_html=True)
     with st.container(border=True):
         st.markdown('<div class="sr-side-card">', unsafe_allow_html=True)
         st.markdown('<div class="sr-menu-icon">☰</div>', unsafe_allow_html=True)
-        st.markdown('<div class="sr-side-title">Навигация</div>', unsafe_allow_html=True)
-        st.radio("Раздел", PAGES, key="nav_page", label_visibility="collapsed")
-        st.divider()
-        st.markdown('<div class="sr-side-title">Статус обработки</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sr-side-title">Статус</div>', unsafe_allow_html=True)
         current_file = html.escape(str(st.session_state.filename or "не загружен"))
         analysis_status = "завершён" if st.session_state.result else "не запущен"
         st.markdown(f'<div class="sr-status-line"><b>Файл:</b> {current_file}</div>', unsafe_allow_html=True)
@@ -482,34 +489,43 @@ def _side_panel() -> None:
             st.session_state.sidebar_open = False
             st.rerun()
         if st.button("Очистить данные", use_container_width=True):
-            keep_theme = st.session_state.get("ui_theme", "Светлая")
-            for key in list(STATE.keys()):
-                if key in st.session_state:
-                    del st.session_state[key]
-            _init_state()
-            st.session_state.ui_theme = keep_theme
+            st.session_state["_reset_data"] = True
             st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
-def _collapsed_side_panel() -> None:
-    pass
-
-
-def _render_header() -> None:
+def _render_topbar_html() -> str:
     gov = _img_src(LOGOS / "government_omsk.png", "image/png")
     signal = _img_src(LOGOS / "signal_region.svg", "image/svg+xml")
+    return dedent(
+        f"""
+        <div class="sr-topbar">
+            <div class="sr-brands">
+                {'<img class="sr-gov-logo" src="' + gov + '" alt="Правительство Омской области">' if gov else '<b>Правительство Омской области</b>'}
+                <div class="sr-divider"></div>
+                {'<img class="sr-signal-logo" src="' + signal + '" alt="Сигнал региона">' if signal else '<b>Сигнал региона</b>'}
+            </div>
+            <div class="sr-context">Аналитика обращений граждан · Омская область</div>
+        </div>
+        """
+    ).strip()
+
+def _render_header(*, show_menu: bool = False) -> None:
     city = _img_src(ILLUSTRATIONS / "omsk_line.svg", "image/svg+xml")
+    if show_menu:
+        st.markdown('<span class="sr-header-strip"></span>', unsafe_allow_html=True)
+        menu_col, bar_col = st.columns([0.1, 0.9], gap="small", vertical_alignment="center")
+        with menu_col:
+            if st.button("☰ Меню", key="open_sidebar", use_container_width=True):
+                st.session_state.sidebar_open = True
+                st.rerun()
+        with bar_col:
+            st.markdown(_render_topbar_html(), unsafe_allow_html=True)
+    else:
+        st.markdown(_render_topbar_html(), unsafe_allow_html=True)
+
     st.markdown(
         dedent(
             f"""
-            <div class="sr-topbar">
-                <div class="sr-brands">
-                    {'<img class="sr-gov-logo" src="' + gov + '" alt="Правительство Омской области">' if gov else '<b>Правительство Омской области</b>'}
-                    <div class="sr-divider"></div>
-                    {'<img class="sr-signal-logo" src="' + signal + '" alt="Сигнал региона">' if signal else '<b>Сигнал региона</b>'}
-                </div>
-                <div class="sr-context">Аналитика обращений граждан · Омская область</div>
-            </div>
             <section class="sr-hero">
                 <div class="sr-hero-content">
                     <div class="sr-eyebrow">Единый аналитический контур для обращений граждан</div>
@@ -518,7 +534,7 @@ def _render_header() -> None:
                     <p class="sr-description">
                         Сервис предназначен для автоматизированной обработки массива обращений граждан до 400&nbsp;000 записей.
                         Он выделяет обращения, содержащие проблему, определяет уровень критичности, группирует данные
-                        по муниципалитетам и населённым пунктам, формирует аналитический отчёт и краткую справку для руководства.
+                        по муниципалитетам и населённым пунктам и формирует аналитический отчёт.
                     </p>
                 </div>
                 {'<img class="sr-hero-city" src="' + city + '" alt="">' if city else ''}
@@ -528,332 +544,96 @@ def _render_header() -> None:
         unsafe_allow_html=True,
     )
 
-
-def _render_process_steps(current_page: str) -> None:
-    current_index = PAGES.index(current_page) if current_page in PAGES else 0
-
-    def _go(page: str) -> None:
-        st.session_state.nav_page = page
-
-    cols = st.columns(len(PAGES), gap="small")
-    for index, page in enumerate(PAGES):
-        label = page.split(". ", 1)[1] if ". " in page else page
-        number = index + 1
-        with cols[index]:
-            button_label = f"{number}. {label}"
-            st.button(
-                button_label,
-                key=f"step_nav_{index}",
-                type="primary" if index == current_index else "secondary",
-                use_container_width=True,
-                on_click=_go,
-                args=(page,),
-            )
-    st.markdown('<div class="sr-stepper-gap"></div>', unsafe_allow_html=True)
-
-def _nav_next(current: str, *, label: str | None = None) -> None:
-    try:
-        index = PAGES.index(current)
-    except ValueError:
-        return
-    if index >= len(PAGES) - 1:
-        return
-
-    def _go() -> None:
-        st.session_state.nav_page = PAGES[index + 1]
-
-    st.button(label or f"Далее: {PAGES[index + 1]}", type="primary", use_container_width=True, on_click=_go)
-
-
-def _template_excel_bytes() -> bytes:
-    sample = pd.DataFrame(
-        [
-            {
-                "Дата создания": "12.05.2025",
-                "Дата окончания": "13.05.2025",
-                "Группа тем": "ЖКХ",
-                "Тема": "Дороги",
-                "Регион": "Омская область",
-                "Муниципалитет": "г. Омск",
-                "Населенный пункт": "Омск",
-                "Улица": "Ленина",
-                "Дом": "1",
-                "Объект старый": "",
-                "Объект": "Дворовая территория",
-                "Тип инцидента": "Жалоба",
-                "Итог": "",
-                "Есть медиафайл в ответе": "Нет",
-                "Есть медиафайл в сообщении": "Да",
-                "Урл поста": "",
-                "Урл блога": "",
-                "Текст инцидента": "Во дворе большая яма, машины объезжают по газону.",
-                "1ый ответ ПИ": "",
-                "2ой ответ ПИ": "",
-                "3ий ответ ПИ": "",
-                "Причина закрытия": "",
-                "Аудитория": "",
-                "Вовлеченность": "",
-                "URL автора": "",
-                "Аккаунт публикации ответа": "",
-                "Теги": "",
-                "Примечание": "",
-                "Время попадания на шаг оценка удовлетворенности": "",
-                "Опрос отправлен": "",
-            }
-        ],
-        columns=REAL_FILE_COLUMNS,
-    )
-    buffer = BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        sample.to_excel(writer, index=False, sheet_name="Инциденты")
-    return buffer.getvalue()
-
-
-def _requirements_card() -> None:
-    rows = "".join(f"<div class='sr-check'><span>✓</span><span>{html.escape(x)}</span></div>" for x in [
-        "Дата создания", "Группа тем", "Тема", "Муниципалитет", "Населенный пункт", "Текст инцидента"
-    ])
+def _page_workflow() -> None:
     st.markdown(
-        f"""
+        """
         <div class="sr-card">
-            <div class="sr-card-title">Поля для анализа</div>
-            <div class="sr-required-list">{rows}</div>
-            <div class="sr-info">Обязательные поля: <b>Текст инцидента</b> и <b>Муниципалитет</b>. Остальные поля используются для более точной группировки и отчёта.</div>
+            <div class="sr-panel-title">Загрузка и анализ реестра обращений</div>
+            <p class="sr-card-text">Загрузите реестр в формате Excel и запустите анализ. Результаты появятся на этой же странице.</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-
-def _file_structure_card() -> None:
-    headers = REAL_FILE_COLUMNS
-    th = "".join(f"<th>{html.escape(col)}</th>" for col in headers)
-    values = ["12.05.2025", "13.05.2025", "ЖКХ", "Дороги", "Омская область", "г. Омск", "Омск"] + ["…"] * (len(headers) - 7)
-    td = "".join(f"<td>{html.escape(v)}</td>" for v in values)
-    st.markdown(
-        f"""
-        <div class="sr-card soft">
-            <div class="sr-card-title">Структура входного файла</div>
-            <div class="sr-mini-table-wrap"><table class="sr-mini-table"><thead><tr>{th}</tr></thead><tbody><tr>{td}</tr></tbody></table></div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    uploaded = st.file_uploader(
+        "Файл реестра обращений",
+        type=["xlsx", "xls"],
+        key="incident_file_uploader",
     )
-
-
-def _feature_cards() -> None:
-    cards = [
-        ("10", "ТОП‑10 муниципалитетов", "Рейтинг территорий по количеству и тяжести обращений граждан."),
-        ("3", "ТОП‑3 проблемных района", "Территории, где требуется первоочередное управленческое внимание."),
-        ("≡", "Сводка для руководства", "Краткое резюме по причинам, рискам и рекомендуемым действиям."),
-    ]
-    html_cards = []
-    for icon, title, text in cards:
-        html_cards.append(
-            f"<div class='sr-card'><div class='sr-feature-icon'>{icon}</div>"
-            f"<div class='sr-card-title'>{html.escape(title)}</div><p class='sr-card-text'>{html.escape(text)}</p></div>"
-        )
-    st.markdown(f"<div class='sr-cards3'>{''.join(html_cards)}</div>", unsafe_allow_html=True)
-
-
-def _page_upload() -> None:
-    left, right = st.columns([2.15, 1], gap="large")
-    uploaded = None
-    read_click = False
-
-    with left:
-        st.markdown(
-            """
-            <div class="sr-card">
-                <div class="sr-panel-title">Загрузка реестра обращений</div>
-                <p class="sr-card-text">Загрузите реестр обращений в формате Excel. После проверки сервис определит количество записей и готовность данных к анализу.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        uploaded = st.file_uploader(
-            "Файл реестра обращений",
-            type=["xlsx", "xls"],
-            key="incident_file_uploader",
-        )
-        col_a, col_b = st.columns([1, 1])
-        with col_a:
-            read_click = st.button("Проверить файл", type="secondary", use_container_width=True, disabled=uploaded is None)
-        with col_b:
-            st.download_button(
-                "Скачать шаблон",
-                data=_template_excel_bytes(),
-                file_name="signal_region_template.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-            )
-
-    with right:
-        _requirements_card()
+    read_click = st.button(
+        "Проверить файл",
+        type="secondary",
+        use_container_width=True,
+        disabled=uploaded is None,
+    )
 
     if uploaded and read_click:
         try:
             raw = uploaded.read()
-            df = load_excel(BytesIO(raw))
+            loaded = load_excel_polars_with_stats(BytesIO(raw))
             st.session_state.file_bytes = raw
             st.session_state.filename = uploaded.name
-            st.session_state.preview = df
+            st.session_state.preview_total_rows = loaded.loaded_rows
             st.session_state.result = None
+            for key in (
+                "semantic_index",
+                "semantic_index_path",
+                "last_citizen_response",
+                "map_district_picker_Все",
+            ):
+                st.session_state.pop(key, None)
+            free_memory()
         except Exception as exc:
             st.error(f"Ошибка чтения файла: {exc}")
 
-    preview = st.session_state.preview
-    if preview is not None:
+    file_ready = bool(st.session_state.get("file_bytes"))
+    result: PipelineResult | None = st.session_state.get("result")
+
+    if file_ready and not result:
         filename = html.escape(str(st.session_state.filename or "файл"))
-        st.success(f"Файл загружен: {filename}. Найдено {len(preview):,} строк.".replace(",", " "))
+        total_rows = int(st.session_state.get("preview_total_rows", 0))
+        st.success(
+            f"Файл загружен: {filename}. Найдено {total_rows:,} строк.".replace(",", " ")
+        )
 
-        def _go_to_analysis() -> None:
-            st.session_state.nav_page = PAGES[1]
+        bar = st.progress(0.0)
+        status = st.empty()
 
-        st.button("Перейти к анализу данных", type="primary", use_container_width=True, on_click=_go_to_analysis)
+        def on_progress(frac: float, msg: str) -> None:
+            bar.progress(min(1.0, frac))
+            status.info(msg)
 
-        st.markdown('<div class="sr-wide-section">', unsafe_allow_html=True)
-        st.subheader("Проверка данных")
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Строк", f"{len(preview):,}".replace(",", " "))
-        col2.metric("Муниципалитетов", preview["municipality"].nunique())
-        col3.metric("С текстом обращения", int((preview["incident_text"].str.len() > 5).sum()))
-        preview_rows = min(max(MAX_PREVIEW, 100), len(preview))
-        st.markdown('<div class="sr-dataframe-wide">', unsafe_allow_html=True)
-        st.dataframe(preview.head(preview_rows), use_container_width=True, hide_index=True, height=760)
-        st.markdown('</div></div>', unsafe_allow_html=True)
+        if st.button("Запустить анализ", type="primary", use_container_width=True):
+            try:
+                free_memory(deep=True)
+                analysis_result = run_hybrid_pipeline(
+                    BytesIO(st.session_state.file_bytes),
+                    region_name=REGION_NAME,
+                    progress=on_progress,
+                    enable_llm=True,
+                )
+                st.session_state.result = analysis_result
+                st.session_state.chat_panel_open = True
+                bar.progress(1.0)
+                problems = analysis_result.analytics.get("problems_count", 0)
+                if problems == 0:
+                    status.warning(
+                        "Анализ завершён, но проблемные обращения не найдены. "
+                        "Проверьте состав файла."
+                    )
+                else:
+                    status.success(
+                        f"Готово: найдено {problems:,} проблемных обращений.".replace(",", " ")
+                    )
+                st.rerun()
+            except Exception as exc:
+                logger.exception("pipeline")
+                status.error(f"Ошибка анализа: {exc}")
 
-    st.write("")
-    _feature_cards()
-    st.write("")
-    _file_structure_card()
-
-def _page_run() -> None:
-    st.subheader("Анализ данных")
-    if not st.session_state.file_bytes:
-        st.info("Сначала загрузите Excel-файл на экране «Загрузка файла».")
-        return
-
-    st.markdown(
-        """
-        <div class="sr-callout">
-            Пайплайн определит, является ли запись реальной проблемой, оценит тяжесть по шкале 1–5,
-            выделит суть обращения и сгруппирует результаты по муниципалитетам и населённым пунктам.
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    settings = st.session_state.settings
-    settings["region"] = st.text_input("Регион для справки", value=settings.get("region", "Омская область"))
-    st.session_state.settings = settings
-
-    bar = st.progress(0.0)
-    status = st.empty()
-
-    def on_progress(frac: float, msg: str) -> None:
-        bar.progress(min(1.0, frac))
-        status.info(msg)
-
-    if st.button("Запустить анализ", type="primary", use_container_width=True):
-        try:
-            engine = LLMEngine(model_name=settings.get("model"), use_cache=settings.get("use_cache", True))
-            result = run_pipeline(
-                BytesIO(st.session_state.file_bytes),
-                engine=engine,
-                skip_llm=settings.get("skip_llm", False),
-                region_name=settings.get("region", ""),
-                progress=on_progress,
-            )
-            st.session_state.result = result
-            bar.progress(1.0)
-            problems = result.analytics.get("problems_count", 0)
-            if problems == 0:
-                status.warning("Анализ завершён, но проблемные обращения не найдены. Проверьте состав файла.")
-            else:
-                status.success(f"Готово: найдено {problems:,} проблемных обращений.".replace(",", " "))
-        except Exception as exc:
-            logger.exception("pipeline")
-            status.error(f"Ошибка анализа: {exc}")
-
-    result: PipelineResult | None = st.session_state.result
     if result:
-        col1, col2 = st.columns(2)
-        col1.metric("Всего строк", result.analytics.get("total_rows", 0))
-        col2.metric("Проблемных обращений", result.analytics.get("problems_count", 0))
-        with st.expander("Лог обработки"):
-            for line in result.logs:
-                st.text(line)
-        _nav_next(PAGES[1], label="Открыть результаты и выгрузку")
-
-
-def _page_results_export() -> None:
-    st.subheader("Результаты и выгрузка")
-    result: PipelineResult | None = st.session_state.result
-    if not result:
-        st.info("Сначала запустите анализ данных.")
-        return
-
-    render_summary(result.executive_summary)
-
-    analytics = result.analytics
-    chart = analytics.get("chart")
-    if chart is not None and not chart.empty:
-        render_charts(chart)
-    elif analytics.get("problems_count", 0) == 0:
-        st.warning("Проблемных обращений не выявлено — графики и таблицы пусты.")
-    else:
-        st.warning("Данные для графиков не сформированы.")
-
-    top3 = analytics.get("top3")
-    if top3 is not None and not top3.empty:
-        cols = [c for c in ("rank", "municipality", "problem_count", "mean_severity", "example_reason") if c in top3.columns]
-        st.markdown("### ТОП‑3 проблемных территорий")
-        st.dataframe(top3[cols], use_container_width=True, hide_index=True)
-
-    critical = analytics.get("critical")
-    critical_count = analytics.get("critical_count", 0)
-    st.markdown("### Критические обращения, тяжесть 5")
-    if critical is not None and not critical.empty:
-        st.caption(f"Найдено {critical_count} обращений с максимальной тяжестью.")
-        display = critical.copy()
-        display["incident_text"] = display["incident_text"].astype(str).str.slice(0, 250)
-        display = display.rename(
-            columns={
-                "incident_id": "Номер инцидента",
-                "municipality": "Муниципалитет",
-                "settlement": "Населённый пункт",
-                "core_issue": "Суть проблемы",
-                "incident_text": "Текст, фрагмент",
-            }
-        )
-        st.dataframe(display, use_container_width=True, hide_index=True)
-    else:
-        st.info("Обращений с тяжестью 5 не выявлено.")
-
-    st.markdown("### Скачать отчёты")
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    col1, col2 = st.columns(2)
-    with col1:
-        if result.excel_bytes:
-            st.download_button(
-                "Скачать Excel-отчёт",
-                data=result.excel_bytes,
-                file_name=f"signal_region_report_{stamp}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                use_container_width=True,
-            )
-        else:
-            st.warning("Excel-отчёт не сформирован: нет данных для ТОП‑3/10.")
-    with col2:
-        st.download_button(
-            "Скачать справку для руководства",
-            data=result.executive_summary.encode("utf-8"),
-            file_name=f"signal_region_summary_{stamp}.txt",
-            mime="text/plain",
-            use_container_width=True,
-        )
-
+        st.divider()
+        st.markdown("### Результаты анализа")
+        render_results_page(result, region_name=REGION_NAME)
 
 if __name__ == "__main__":
     main()
