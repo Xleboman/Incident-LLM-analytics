@@ -25,7 +25,7 @@ jobs:
           pip install -r requirements.txt -r requirements_hybrid.txt pytest
 
       - name: Syntax check
-        run: python -m compileall -q app.py config.py src tests scripts
+        run: python -m compileall -q app.py config src tests scripts
 
       - name: Streamlit config
         run: grep -q "maxUploadSize = 2000" .streamlit/config.toml
