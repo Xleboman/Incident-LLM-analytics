@@ -1,1 +1,1 @@
-from config import *  # noqa: F403
+from config.settings import *  # noqa: F403

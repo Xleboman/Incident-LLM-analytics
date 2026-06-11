@@ -22,13 +22,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements_hybrid.txt pytest
+          pip install -r requirements.txt pytest
 
-      - name: Syntax check
-        run: python -m compileall -q app.py config src tests scripts
+      - name: Project check
+        run: python scripts/verify_project.py
 
       - name: Streamlit config
         run: grep -q "maxUploadSize = 2000" .streamlit/config.toml
 
       - name: Tests
-        run: python -m pytest tests/test_core.py -q
+        run: python -m pytest tests/ -q

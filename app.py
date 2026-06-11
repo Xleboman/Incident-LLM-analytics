@@ -14,6 +14,7 @@ from config import APP_ICON, APP_TITLE, ROOT
 from src.data_polars import load_excel_polars_with_stats
 from src.memory_guard import free_memory
 from src.pipeline_hybrid import PipelineResult, run_hybrid_pipeline
+from src.runtime_deps import runtime_deps_error_message
 from src.ui_results import render_results_page
 
 REGION_NAME = "Омская область"
@@ -36,6 +37,10 @@ STATE: dict[str, Any] = {
 
 def main() -> None:
     st.set_page_config(page_title=APP_TITLE, page_icon=APP_ICON, layout="wide", initial_sidebar_state="collapsed")
+    deps_msg = runtime_deps_error_message()
+    if deps_msg:
+        st.error(deps_msg)
+        st.stop()
     _init_state()
     _render_styles()
 

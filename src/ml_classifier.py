@@ -35,7 +35,13 @@ class MLClassifierBackend:
         return self._encoder is not None and self._problem_clf is not None
 
     def load(self) -> None:
-        from sentence_transformers import SentenceTransformer
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise ImportError(
+                "Пакет sentence-transformers не установлен. "
+                "Выполните: pip install -r requirements.txt"
+            ) from exc
 
         device = ml_device()
         logger.info("Загрузка эмбеддингов {} на {}", ML_EMBEDDING_MODEL, device)
