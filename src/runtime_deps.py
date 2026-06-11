@@ -4,6 +4,7 @@ RUNTIME_PACKAGES: tuple[tuple[str, str], ...] = (
     ("polars", "polars"),
     ("pandas", "pandas"),
     ("sentence_transformers", "sentence-transformers"),
+    ("torchvision", "torchvision"),
     ("sklearn", "scikit-learn"),
     ("joblib", "joblib"),
     ("xgboost", "xgboost"),

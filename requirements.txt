@@ -19,5 +19,6 @@ joblib>=1.4.0
 sentence-transformers>=2.7.0
 python-dateutil>=2.9.0
 torch>=2.2.0
+torchvision>=0.17.0
 llama-cpp-python>=0.3.0
 huggingface-hub>=0.25.0

@@ -98,7 +98,7 @@ def _check_app_imports() -> list[str]:
             __import__(mod)
         except ModuleNotFoundError as exc:
             optional = {
-                "polars", "pandas", "streamlit", "torch", "loguru", "joblib",
+                "polars", "pandas", "streamlit", "torch", "torchvision", "loguru", "joblib",
                 "numpy", "sklearn", "sentence_transformers", "xgboost",
                 "llama_cpp", "geopandas", "folium", "plotly", "openpyxl",
             }

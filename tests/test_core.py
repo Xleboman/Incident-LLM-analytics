@@ -48,6 +48,24 @@ def test_sanitize_russian():
     assert sanitize_russian("нет воды") == "нет воды"
 
 
+def test_analytics_critical_without_core_issue_column():
+    df = pd.DataFrame(
+        {
+            "municipality": ["А", "Б"],
+            "settlement": ["с1", "с2"],
+            "incident_text": ["мост рушится", "спасибо"],
+            "is_problem": [True, False],
+            "severity": [5, 1],
+            "category": ["Дороги", "Прочее"],
+            "incident_id": ["1", "2"],
+        }
+    )
+    r = build_analytics(df)
+    assert r["critical_count"] == 1
+    assert "core_issue" in r["critical"].columns
+    assert r["critical"]["core_issue"].iloc[0] == "Дороги"
+
+
 def test_analytics_top_with_category():
     df = pd.DataFrame(
         {

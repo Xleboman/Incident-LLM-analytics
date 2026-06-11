@@ -32,13 +32,20 @@ def _ensure_core_issue(df: pd.DataFrame) -> pd.DataFrame:
         out["core_issue"] = out["category"].astype(str)
     elif "theme" in out.columns:
         out["core_issue"] = out["theme"].astype(str)
+    elif "group" in out.columns:
+        out["core_issue"] = out["group"].astype(str)
     else:
         out["core_issue"] = ""
     return out
 
 
+def _issue_series(df: pd.DataFrame) -> pd.Series:
+    return _ensure_core_issue(df)["core_issue"]
+
+
 def filter_problems(df: pd.DataFrame) -> pd.DataFrame:
     try:
+        df = _ensure_core_issue(df)
         problems = df[df["is_problem"].astype(bool)].copy()
         if "category" not in problems.columns and "core_issue" in problems.columns:
             problems["category"] = problems["core_issue"].apply(categorize_issue)
@@ -72,7 +79,7 @@ def rank_districts(problems: pd.DataFrame) -> pd.DataFrame:
                     "settlement": settlement,
                     "problem_count": len(grp),
                     "mean_severity": float(grp["severity"].mean()),
-                    "top_core_issues": _top_issues(grp["core_issue"]),
+                    "top_core_issues": _top_issues(_issue_series(grp)),
                 }
             )
         except Exception as exc:
@@ -96,7 +103,7 @@ def add_examples(problems: pd.DataFrame, rankings: pd.DataFrame) -> pd.DataFrame
         try:
             sub = problems[problems["municipality"] == muni].sort_values("severity", ascending=False)
             texts = sub["incident_text"].astype(str).head(EXAMPLES_PER_DISTRICT).tolist()
-            issues = _top_issues(sub["core_issue"], 2)
+            issues = _top_issues(_issue_series(sub), 2)
             cats = _top_issues(sub["category"], 3) if "category" in sub.columns else []
             reason = (
                 f"{len(sub)} проблем, средняя тяжесть {sub['severity'].mean():.1f}. "
@@ -119,6 +126,7 @@ def add_examples(problems: pd.DataFrame, rankings: pd.DataFrame) -> pd.DataFrame
 CHART_COLUMNS = ("municipality", "problem_count", "mean_severity")
 
 def build_critical_incidents(df: pd.DataFrame, *, severity: int = 5) -> pd.DataFrame:
+    df = _ensure_core_issue(df)
     problems = filter_problems(df)
     if problems.empty:
         return pd.DataFrame(
