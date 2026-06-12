@@ -80,7 +80,6 @@ def run_hybrid_pipeline(
     *,
     region_name: str = "Омская область",
     progress: Callable[[float, str], None] | None = None,
-    enable_llm: bool = True,
 ) -> PipelineResult:
     result = PipelineResult()
     metrics = PipelineMetrics(ram_gb_start=snapshot_ram())
@@ -114,23 +113,17 @@ def run_hybrid_pipeline(
         run_stage("Загрузка ML-моделей", 0.15, 0.18, ml.load)
         result.logs.append("Бэкенд: ML (MiniLM + LogReg/XGBoost)")
 
-        if enable_llm:
-            try:
-                from src.local_llm import LocalLLM
+        from src.local_llm import LocalLLM
 
-                local_llm = LocalLLM()
-                if not model_ready():
-                    report(0.18, "Скачивание GGUF-модели на диск (~1 ГБ)…")
+        local_llm = LocalLLM()
+        if not model_ready():
+            report(0.18, "Скачивание GGUF-модели на диск (~1 ГБ)…")
 
-                def _load_llm() -> None:
-                    local_llm.load()
+        def _load_llm() -> None:
+            local_llm.load()
 
-                run_stage("Загрузка GGUF LLM", 0.18, 0.22, _load_llm)
-                result.logs.append(f"LLM: {local_llm.model_name} (llama.cpp) ✓")
-            except Exception as exc:
-                logger.warning("LLM отключена: {}", exc)
-                result.logs.append(f"LLM пропущена: {exc}")
-                local_llm = None
+        run_stage("Загрузка GGUF LLM", 0.18, 0.22, _load_llm)
+        result.logs.append(f"LLM: {local_llm.model_name} (llama.cpp) ✓")
 
         def _classify():
             return analyze_dataframe(df, ml, llm=local_llm)
@@ -139,20 +132,18 @@ def run_hybrid_pipeline(
         ml.unload_encoder()
         metrics.rows_processed = len(df)
 
-        summaries: dict[str, str] = {}
-        if local_llm and local_llm.ready:
-            def _summarize() -> dict[str, str]:
-                problems_pl = df.filter(pl.col("is_problem"))
-                out = generate_district_summaries(problems_pl, local_llm)
-                del problems_pl
-                return out
+        def _summarize() -> dict[str, str]:
+            problems_pl = df.filter(pl.col("is_problem"))
+            out = generate_district_summaries(problems_pl, local_llm)
+            del problems_pl
+            return out
 
-            summaries = run_stage(
-                "Суммаризация топ-районов (LLM)",
-                0.75,
-                0.82,
-                _summarize,
-            )
+        summaries = run_stage(
+            "Суммаризация топ-районов (LLM)",
+            0.75,
+            0.82,
+            _summarize,
+        )
 
         def _analytics() -> tuple[pd.DataFrame, dict]:
             pdf = df.to_pandas()

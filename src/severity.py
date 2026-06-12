@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 SEVERITY_LEVELS: dict[int, dict[str, str]] = {

@@ -45,9 +45,14 @@ def _check_legacy_files() -> list[str]:
     legacy = [
         ROOT / "config.py",
         ROOT / "src" / "data.py",
-        ROOT / "src" / "llm.py",
+        ROOT / "llm.py",
         ROOT / "src" / "pipeline.py",
         ROOT / "src" / "geo_map.py",
+        ROOT / "src" / "geo_coords.py",
+        ROOT / "src" / "chatbot.py",
+        ROOT / "src" / "settings.py",
+        ROOT / "scripts" / "strip_comments.py",
+        ROOT / "requirements_hybrid.txt",
     ]
     for path in legacy:
         if path.is_file():

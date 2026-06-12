@@ -47,33 +47,6 @@ def build_district_summary_prompt(municipality: str, examples: list[str]) -> str
         f"Примеры обращений:\n{joined}"
     )
 
-def build_citizen_reply_prompt(text: str, category: str, severity: int) -> str:
-    snippet = (text or "")[:1200]
-    return (
-        "Ты — вежливый сотрудник администрации региона. "
-        f"Напиши официальный, но человечный ответ гражданину на его жалобу: «{snippet}». "
-        f"Учти, что наша система классифицировала проблему как «{category}» "
-        f"с уровнем критичности {severity} и уже направила её в профильное ведомство. "
-        "Объем ответа: 3-5 предложений."
-    )
-
-def generate_citizen_reply(
-    llm: LocalLLM,
-    text: str,
-    *,
-    category: str = "Прочее",
-    severity: int = 1,
-) -> str:
-    if not llm.ready:
-        return ""
-    try:
-        prompt = build_citizen_reply_prompt(text, category, severity)
-        resp = llm.generate_batch([prompt], max_new_tokens=220)
-        return sanitize_russian(resp[0] if resp else "")
-    except Exception as exc:
-        logger.warning("Генерация ответа гражданину: {}", exc)
-        return ""
-
 def generate_district_summaries(df: pl.DataFrame, llm: LocalLLM) -> dict[str, str]:
     if not llm.ready or "municipality" not in df.columns:
         return {}

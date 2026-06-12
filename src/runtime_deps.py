@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from config import USE_GPU
+from src.device_utils import gpu_setup_hint
+
 RUNTIME_PACKAGES: tuple[tuple[str, str], ...] = (
     ("polars", "polars"),
     ("pandas", "pandas"),
     ("sentence_transformers", "sentence-transformers"),
-    ("torchvision", "torchvision"),
     ("sklearn", "scikit-learn"),
     ("joblib", "joblib"),
     ("xgboost", "xgboost"),
     ("streamlit", "streamlit"),
     ("loguru", "loguru"),
     ("openpyxl", "openpyxl"),
+    ("llama_cpp", "llama-cpp-python"),
 )
 
 
@@ -36,3 +39,9 @@ def runtime_deps_error_message(missing: list[str] | None = None) -> str:
         f"Или точечно:\n\n"
         f"    pip install {joined}"
     )
+
+
+def gpu_runtime_notice() -> str:
+    if not USE_GPU:
+        return ""
+    return gpu_setup_hint()

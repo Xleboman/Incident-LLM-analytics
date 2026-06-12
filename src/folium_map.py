@@ -1,17 +1,17 @@
-
 from __future__ import annotations
 
 from typing import Any
 
 import pandas as pd
 
-from src.geo_coords import REGION_CENTER
 from src.gis_shapes import (
     aggregate_municipality_stats,
     join_stats_to_gdf,
     load_oblast_districts,
     shapefile_ready,
 )
+
+REGION_CENTER = (54.9893, 73.3682)
 
 SEVERITY_HEX: dict[int, str] = {
     0: "#ADE1E5",

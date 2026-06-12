@@ -126,6 +126,8 @@ def add_examples(problems: pd.DataFrame, rankings: pd.DataFrame) -> pd.DataFrame
 CHART_COLUMNS = ("municipality", "problem_count", "mean_severity")
 
 def build_critical_incidents(df: pd.DataFrame, *, severity: int = 5) -> pd.DataFrame:
+    from src.problem_heuristics import is_informational_inquiry
+    from src.text_coalesce import is_meaningful_incident_text, looks_like_pi_response
     df = _ensure_core_issue(df)
     problems = filter_problems(df)
     if problems.empty:
@@ -147,9 +149,21 @@ def build_critical_incidents(df: pd.DataFrame, *, severity: int = 5) -> pd.DataF
     else:
         critical["incident_id"] = critical.index.astype(str)
 
-    out = critical[["incident_id", "municipality", "settlement", "core_issue", "incident_text"]].copy()
+    cols = ["incident_id", "municipality", "settlement", "core_issue", "incident_text"]
+    if "category" in critical.columns:
+        cols.insert(4, "category")
+    if "theme" in critical.columns:
+        cols.append("theme")
+    out = critical[cols].copy()
     out["core_issue"] = out["core_issue"].astype(str).map(lambda v: sanitize_russian(v))
-    return out.reset_index(drop=True)
+    texts = out["incident_text"].astype(str)
+    mask = (
+        texts.map(is_meaningful_incident_text)
+        & ~texts.map(looks_like_pi_response)
+        & ~texts.map(is_informational_inquiry)
+    )
+    out = out[mask].reset_index(drop=True)
+    return out
 
 def _build_chart(top10: pd.DataFrame) -> pd.DataFrame:
     if top10.empty or not all(c in top10.columns for c in CHART_COLUMNS):

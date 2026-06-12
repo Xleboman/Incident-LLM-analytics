@@ -14,7 +14,8 @@ from config import APP_ICON, APP_TITLE, ROOT
 from src.data_polars import load_excel_polars_with_stats
 from src.memory_guard import free_memory
 from src.pipeline_hybrid import PipelineResult, run_hybrid_pipeline
-from src.runtime_deps import runtime_deps_error_message
+from src.device_utils import gpu_runtime_summary
+from src.runtime_deps import gpu_runtime_notice, runtime_deps_error_message
 from src.ui_results import render_results_page
 
 REGION_NAME = "Омская область"
@@ -28,11 +29,10 @@ STATE: dict[str, Any] = {
     "file_bytes": None,
     "filename": None,
     "preview_total_rows": 0,
-    "settings": {"enable_llm": True, "region": REGION_NAME},
+    "settings": {"region": REGION_NAME},
     "result": None,
     "ui_theme": "Светлая",
     "sidebar_open": False,
-    "chat_panel_open": False,
 }
 
 def main() -> None:
@@ -41,6 +41,9 @@ def main() -> None:
     if deps_msg:
         st.error(deps_msg)
         st.stop()
+    gpu_notice = gpu_runtime_notice()
+    if gpu_notice:
+        st.info(gpu_notice)
     _init_state()
     _render_styles()
 
@@ -67,9 +70,7 @@ def _reset_session_data() -> None:
     for extra in (
         "semantic_index",
         "semantic_index_path",
-        "last_citizen_response",
-        "chat_messages",
-        "_ui_llm",
+        "_search_backend",
     ):
         st.session_state.pop(extra, None)
     free_memory(deep=True)
@@ -324,8 +325,6 @@ def _render_styles() -> None:
         .sr-summary-icon {{ font-size: 1.5rem; flex: 0 0 auto; }}
         .sr-summary-body {{ color: var(--sr-muted); font-size: .96rem; }}
 
-        /* Нативный st.sidebar не используется: меню отрисовано как обычная
-           колонка приложения, поэтому оно стабильно видно и закрывается. */
         section[data-testid="stSidebar"] {{ display: none !important; }}
         [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3,
         [data-testid="stSidebar"] p, [data-testid="stSidebar"] label, [data-testid="stSidebar"] span {{
@@ -448,7 +447,6 @@ def _render_styles() -> None:
         .sr-dataframe-wide [data-testid="stDataFrame"] > div {{ width: 100% !important; }}
         .stMarkdown a[href^="#"], a.anchor-link, a.header-link, .stHeading a, [data-testid="stMarkdownContainer"] a[href^="#"] {{ display:none !important; }}
         .sr-title a, .sr-title svg {{ display:none !important; }}
-        /* страховка от текстовых названий иконок, если браузер не подгрузил icon-font */
         .material-symbols-rounded, .material-icons, [class*="material-symbols"], [class*="material-icons"] {{ font-size:0 !important; width:0 !important; overflow:hidden !important; }}
         @media (max-width: 980px) {{
             section[data-testid="stSidebar"] {{ z-index: 100000 !important; }}
@@ -579,6 +577,9 @@ def _page_workflow() -> None:
             st.session_state.file_bytes = raw
             st.session_state.filename = uploaded.name
             st.session_state.preview_total_rows = loaded.loaded_rows
+            st.session_state.preview_raw_rows = loaded.raw_rows
+            st.session_state.preview_skipped_text = loaded.skipped_text
+            st.session_state.preview_skipped_municipality = loaded.skipped_municipality
             st.session_state.result = None
             for key in (
                 "semantic_index",
@@ -597,9 +598,19 @@ def _page_workflow() -> None:
     if file_ready and not result:
         filename = html.escape(str(st.session_state.filename or "файл"))
         total_rows = int(st.session_state.get("preview_total_rows", 0))
-        st.success(
-            f"Файл загружен: {filename}. Найдено {total_rows:,} строк.".replace(",", " ")
-        )
+        raw_rows = int(st.session_state.get("preview_raw_rows", total_rows))
+        skipped_text = int(st.session_state.get("preview_skipped_text", 0))
+        skipped_muni = int(st.session_state.get("preview_skipped_municipality", 0))
+        msg = (
+            f"Файл загружен: {filename}. "
+            f"В реестре {raw_rows:,} строк, к анализу {total_rows:,}."
+        ).replace(",", " ")
+        if skipped_text or skipped_muni:
+            msg += (
+                f" Пропущено при чтении: без текста — {skipped_text:,}, "
+                f"«Омская область, другое» — {skipped_muni:,}."
+            ).replace(",", " ")
+        st.success(msg)
 
         bar = st.progress(0.0)
         status = st.empty()
@@ -608,6 +619,12 @@ def _page_workflow() -> None:
             bar.progress(min(1.0, frac))
             status.info(msg)
 
+        info = gpu_runtime_summary()
+        st.caption(
+            f"Режим: {info['gpu_label']} · batch {info['embed_batch_size']} · "
+            f"чанк {info['classify_chunk']} · потоки CPU: {info['cpu_threads']} · LLM включена"
+        )
+
         if st.button("Запустить анализ", type="primary", use_container_width=True):
             try:
                 free_memory(deep=True)
@@ -615,10 +632,8 @@ def _page_workflow() -> None:
                     BytesIO(st.session_state.file_bytes),
                     region_name=REGION_NAME,
                     progress=on_progress,
-                    enable_llm=True,
                 )
                 st.session_state.result = analysis_result
-                st.session_state.chat_panel_open = True
                 bar.progress(1.0)
                 problems = analysis_result.analytics.get("problems_count", 0)
                 if problems == 0:

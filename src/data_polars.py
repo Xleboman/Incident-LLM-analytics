@@ -9,7 +9,12 @@ import polars as pl
 from loguru import logger
 
 from config import EXCEL_COLUMN_MAP, EXCEL_HEADERS, MIN_INCIDENT_TEXT_LEN, TEXT_SOURCE_COLS
-from src.text_coalesce import _BAD_TEXT, clean_text_cell
+from src.text_coalesce import (
+    _BAD_TEXT,
+    excluded_municipality_expr,
+    loadable_incident_expr,
+    pi_response_expr,
+)
 
 class DataError(ValueError):
     pass
@@ -19,6 +24,8 @@ class ExcelLoadResult:
     df: pl.DataFrame
     raw_rows: int
     loaded_rows: int
+    skipped_text: int = 0
+    skipped_municipality: int = 0
 
 def _clean(col: str) -> pl.Expr:
     c = pl.col(col).cast(pl.Utf8).str.strip_chars().fill_null("")
@@ -27,12 +34,12 @@ def _clean(col: str) -> pl.Expr:
 def _coalesce_incident_text(df: pl.DataFrame) -> pl.DataFrame:
     cols = [c for c in TEXT_SOURCE_COLS if c in df.columns]
     if not cols:
-        return df.with_columns(pl.lit("").alias("incident_text"))
-    best = _clean(cols[0])
-    for c in cols[1:]:
-        part = _clean(c)
-        best = pl.when(part.str.len_chars() > best.str.len_chars()).then(part).otherwise(best)
-    return df.with_columns(best.alias("incident_text")).drop(cols)
+        return df.with_columns(pl.lit("")).alias("incident_text")
+    text = _clean(cols[0])
+    text = pl.when(pi_response_expr(text)).then(pl.lit("")).otherwise(text)
+    drop_cols = [c for c in TEXT_SOURCE_COLS if c in df.columns]
+    extra_pi = [c for c in ("text_aj", "text_g", "text_ak") if c in df.columns and c not in drop_cols]
+    return df.with_columns(text.alias("incident_text")).drop(drop_cols + extra_pi)
 
 def load_excel_polars(
     source: str | Path | BinaryIO | bytes,
@@ -68,10 +75,9 @@ def load_excel_polars_with_stats(
         if dc in df.columns:
             df = df.with_columns(pl.col(dc).cast(pl.Utf8).str.strip_chars().alias(dc))
 
-    df = df.filter(
-        pl.col("incident_text").str.len_chars() >= MIN_INCIDENT_TEXT_LEN
-        & ~pl.col("incident_text").str.to_lowercase().is_in(list(_BAD_TEXT))
-    )
+    before_text = len(df)
+    df = df.filter(loadable_incident_expr("incident_text"))
+    skipped_text = before_text - len(df)
 
     for col in ("group", "theme", "region", "municipality", "settlement"):
         if col in df.columns:
@@ -82,13 +88,28 @@ def load_excel_polars_with_stats(
                 .alias(col)
             )
 
+    skipped_municipality = 0
+    if "municipality" in df.columns:
+        before_geo = len(df)
+        df = df.filter(~excluded_municipality_expr("municipality"))
+        skipped_municipality = before_geo - len(df)
+
     loaded_rows = len(df)
     if loaded_rows < raw_rows:
         logger.info(
-            "Пропущено {} строк без текста обращения (осталось {})",
-            raw_rows - loaded_rows,
+            "Загрузка Excel: {} → {} строк (без текста: {}, муниципалитет «{}»: {})",
+            raw_rows,
             loaded_rows,
+            skipped_text,
+            "Омская область, другое",
+            skipped_municipality,
         )
     else:
         logger.info("Загружено {} строк (polars)", loaded_rows)
-    return ExcelLoadResult(df=df, raw_rows=raw_rows, loaded_rows=loaded_rows)
+    return ExcelLoadResult(
+        df=df,
+        raw_rows=raw_rows,
+        loaded_rows=loaded_rows,
+        skipped_text=skipped_text,
+        skipped_municipality=skipped_municipality,
+    )

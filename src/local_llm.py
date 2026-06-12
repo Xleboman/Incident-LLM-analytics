@@ -7,12 +7,13 @@ from loguru import logger
 from config import (
     LOCAL_LLM_BATCH_SIZE,
     LOCAL_LLM_MAX_NEW_TOKENS,
+    LOCAL_LLM_N_BATCH,
     LOCAL_LLM_N_CTX,
     LOCAL_LLM_N_THREADS,
     LOCAL_LLM_TEXT_MAX_CHARS,
     LOCAL_LLM_TEMPERATURE,
 )
-from src.device_utils import gpu_status_label, llm_gpu_layers
+from src.device_utils import gpu_status_label, llm_gpu_layers, llm_on_gpu
 from src.llm_assets import ensure_gguf_model, gguf_path, model_ready
 from src.memory_guard import free_memory
 from src.text_utils import sanitize_russian
@@ -42,12 +43,21 @@ class LocalLLM:
             raise ImportError("LLM недоступна: pip install llama-cpp-python") from exc
 
         n_gpu = llm_gpu_layers()
-        logger.info("Загрузка GGUF с диска: {} ({}, n_gpu_layers={})", path, gpu_status_label(), n_gpu)
+        n_threads = 1 if llm_on_gpu() else LOCAL_LLM_N_THREADS
+        n_batch = LOCAL_LLM_N_BATCH if llm_on_gpu() else 128
+        logger.info(
+            "Загрузка GGUF с диска: {} ({}, n_gpu_layers={}, n_batch={})",
+            path,
+            gpu_status_label(),
+            n_gpu,
+            n_batch,
+        )
         self._model = Llama(
             model_path=str(path),
             n_ctx=LOCAL_LLM_N_CTX,
-            n_threads=LOCAL_LLM_N_THREADS,
+            n_threads=n_threads,
             n_gpu_layers=n_gpu,
+            n_batch=n_batch,
             verbose=False,
         )
         logger.info("LLM готова (llama.cpp, {})", gpu_status_label())

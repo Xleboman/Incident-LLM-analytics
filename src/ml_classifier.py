@@ -8,17 +8,18 @@ from loguru import logger
 
 from config import (
     CATEGORIES,
-    ML_CLASSIFY_CHUNK,
-    ML_EMBED_BATCH_SIZE,
     ML_EMBEDDING_MODEL,
-    ML_GRAY_ZONE_HIGH,
+    ML_ENCODE_MAX_CHARS,
+    ML_GRAY_LLM_ENABLED,
+    ML_GRAY_LLM_MAX_SAMPLES,
     ML_GRAY_ZONE_LOW,
     ML_PROBLEM_THRESHOLD,
     MODELS_DIR,
 )
-from src.device_utils import ml_device
+from src.device_utils import configure_cpu_threads, ml_classify_chunk, ml_device, ml_embed_batch_size
 from src.memory_guard import free_memory
 from src.ml_training import models_match_embeddings, train_and_save_models
+from src.problem_heuristics import adjust_classification
 from src.severity import apply_problem_flags, clamp_severity, refine_severity
 
 class MLClassifierBackend:
@@ -44,6 +45,9 @@ class MLClassifierBackend:
             ) from exc
 
         device = ml_device()
+        if device == "cpu":
+            threads = configure_cpu_threads()
+            logger.info("PyTorch CPU threads: {}", threads)
         logger.info("Загрузка эмбеддингов {} на {}", ML_EMBEDDING_MODEL, device)
         self._encoder = SentenceTransformer(ML_EMBEDDING_MODEL, device=device)
 
@@ -92,13 +96,19 @@ class MLClassifierBackend:
         free_memory(deep=True)
         logger.info("ML-бэкенд полностью выгружен")
 
+    @staticmethod
+    def _trim_texts(texts: list[str]) -> list[str]:
+        limit = max(64, int(ML_ENCODE_MAX_CHARS))
+        return [str(t or "")[:limit] for t in texts]
+
     def encode(self, texts: list[str]) -> np.ndarray:
         if self._encoder is None:
             raise RuntimeError("ML backend не загружен")
+        trimmed = self._trim_texts(texts)
         return np.asarray(
             self._encoder.encode(
-                texts,
-                batch_size=ML_EMBED_BATCH_SIZE,
+                trimmed,
+                batch_size=ml_embed_batch_size(),
                 show_progress_bar=False,
                 normalize_embeddings=True,
                 convert_to_numpy=True,
@@ -147,11 +157,15 @@ class MLClassifierBackend:
                     is_problem=prob_flag,
                 )
                 prob, sev_val = apply_problem_flags(prob_flag, sev_val)
-                rows.append({
-                    "is_problem": prob,
-                    "severity": sev_val,
-                    "category": str(categories[i]) if categories[i] in CATEGORIES else "Прочее",
-                })
+                row = adjust_classification(
+                    texts[i],
+                    {
+                        "is_problem": prob,
+                        "severity": sev_val,
+                        "category": str(categories[i]) if categories[i] in CATEGORIES else "Прочее",
+                    },
+                )
+                rows.append(row)
             return rows, gray_idx
         finally:
             del emb
@@ -164,9 +178,19 @@ class MLClassifierBackend:
         gray_indices: list[int],
         llm: Any,
     ) -> None:
-        if not gray_indices or llm is None or not llm.ready:
+        if not ML_GRAY_LLM_ENABLED or not gray_indices or llm is None or not llm.ready:
             return
         from src.llm_tasks import verify_problems_batch
+
+        cap = max(0, int(ML_GRAY_LLM_MAX_SAMPLES))
+        if cap and len(gray_indices) > cap:
+            logger.info(
+                "Серая зона LLM: {} из {} строк (лимит {})",
+                cap,
+                len(gray_indices),
+                cap,
+            )
+            gray_indices = gray_indices[:cap]
 
         gray_texts = [texts[i] for i in gray_indices]
         verified = verify_problems_batch(llm, gray_texts)
@@ -201,13 +225,14 @@ class MLClassifierBackend:
         out: list[dict[str, Any]] = []
         gray_global: list[int] = []
 
-        for start in range(0, len(texts), ML_CLASSIFY_CHUNK):
-            chunk = texts[start : start + ML_CLASSIFY_CHUNK]
-            chunk_themes = themes[start : start + ML_CLASSIFY_CHUNK]
+        chunk_size = ml_classify_chunk()
+        for start in range(0, len(texts), chunk_size):
+            chunk = texts[start : start + chunk_size]
+            chunk_themes = themes[start : start + chunk_size]
             chunk_rows, gray_idx = self._classify_chunk(chunk, chunk_themes)
             gray_global.extend(start + i for i in gray_idx)
             out.extend(chunk_rows)
-            if start > 0 and start % (ML_CLASSIFY_CHUNK * 2) == 0:
+            if start > 0 and start % (chunk_size * 2) == 0:
                 free_memory()
 
         self._apply_gray_llm(out, texts, themes, gray_global, llm)
